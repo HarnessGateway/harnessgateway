@@ -1,8 +1,9 @@
 // Providers: a name, the API shape it speaks at a base URL, and a key. A provider may speak more than one shape
-// with the same key. The key is write-only: it is sent when typed, and kept when left empty.
+// with the same key. The key is write-only: it is sent when typed, and kept when left empty. Whoever may only read
+// providers sees which there are; adding and editing are offered to whoever may write them, deleting to whoever may.
 import { confirm, dialog } from "../components/feedback.js";
 import { field, mono, pill, top } from "../components/layout.js";
-import { all, del, put } from "../lib/api.js";
+import { all, del, may, put } from "../lib/api.js";
 import { add, clear, h, icon } from "../lib/dom.js";
 import { again } from "../lib/route.js";
 
@@ -40,14 +41,15 @@ function edit(provider) {
 }
 
 export async function providers(main) {
-  const found = await all("/v1/providers", "name");
+  const found = await all("/v1/providers", "name"), canWrite = may("providers.write"), canDelete = may("providers.delete");
   add(clear(main), top("Providers", "Where models are served. A request names one in its model line, and the harness speaks to it through the egress proxy.",
-    h("button", { class: "primary", onclick: () => edit(null) }, icon("plus"), "New provider")),
+    canWrite && h("button", { class: "primary", onclick: () => edit(null) }, icon("plus"), "New provider")),
     h("div", { class: "cards" }, found.map(provider => h("div", { class: "card" },
       h("div", { class: "name" }, provider.name, provider.secrets_set.length ? pill("key set", "ok") : pill("no key", "warn")),
       Object.entries(provider.apis).map(([shape, url]) => h("div", { class: "line", title: url }, pill(shape), " ", mono(url))),
-      h("div", { class: "chips acts" }, h("button", { onclick: () => edit(provider) }, "Edit"),
-        h("button", { class: "quiet danger", onclick: () => confirm(`Delete provider ${provider.name}? Requests that name it are refused from then on.`,
+      h("div", { class: "chips acts" }, canWrite && h("button", { onclick: () => edit(provider) }, "Edit"),
+        canDelete && h("button", { class: "quiet danger", onclick: () => confirm(`Delete provider ${provider.name}? Requests that name it are refused from then on.`,
           async () => { await del(`/v1/providers/${encodeURIComponent(provider.name)}`); again(); }) }, "Delete")))),
-      h("button", { class: "card add", onclick: () => edit(null) }, icon("plus"), "New provider")));
+      canWrite && h("button", { class: "card add", onclick: () => edit(null) }, icon("plus"), "New provider")),
+    !found.length && !canWrite && h("div", { class: "empty" }, "No provider yet."));
 }

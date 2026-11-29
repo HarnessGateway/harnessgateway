@@ -9,7 +9,7 @@
 // it and steers; a message can be taken back (rewind), and any reply can be continued in a chat of its own (branch).
 import { reply, replyText, said, segmentsOf, turnOf } from "../../components/conversation.js";
 import { confirm, fail } from "../../components/feedback.js";
-import { all, get } from "../../lib/api.js";
+import { all, get, may } from "../../lib/api.js";
 import { add, clear, h, icon } from "../../lib/dom.js";
 import { copyText } from "../../lib/files.js";
 import { bytes } from "../../lib/format.js";
@@ -77,7 +77,7 @@ export async function chat(main, params) {
   function under(index) {
     const turn = turns[index], exchange = current.exchanges[index], listed = new Map(panel.files().map(file => [file.path, file]));
     // A harness package among the session's files, as its latest turn left them, is one click from being a harness.
-    const packages = index === current.exchanges.length - 1 && !turn.live ? packagesIn(panel.files()) : [];
+    const packages = index === current.exchanges.length - 1 && !turn.live && may("harnesses.write") ? packagesIn(panel.files()) : [];
     return [packages.length > 0 && h("div", { class: "tiles" }, packages.map(folder => h("a", { class: "tile package", href: `#/harnesses/from/${current.session}/${folder}` },
         icon("harnesses"), h("span", {}, h("b", {}, `Add ${folder} as a harness`), h("small", {}, "A package in this session's files"))))),
       (exchange.files || []).length > 0 && h("div", { class: "tiles" }, exchange.files.map(path => h("button", { class: "tile", title: path, onclick: () => panel.openFile(path) },

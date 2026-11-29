@@ -497,7 +497,7 @@ const api = async (method, path, body) => {
     await page.click(".top button:has-text('New key')");
     await page.fill(".dialog [name=name]", name);
     if (more.ends) await page.fill(".dialog [name=ends]", more.ends);
-    if (more.scopes) await page.fill(".dialog [name=scopes]", more.scopes);
+    for (const action of more.scopes || []) await page.check(`.dialog input[name=scope][value="${action}"]`);     // each an action there is
     await page.click(".dialog button.primary");
     await page.waitForSelector("#new-key .mono");
     return page.textContent("#new-key .mono");
@@ -526,15 +526,36 @@ const api = async (method, path, body) => {
     await page.waitForSelector(".listing a:has-text('started by you')");
     await signInAs(KEY);
   });
-  await check("a key limited to some actions lists only the pages it may use, and is refused the rest; revoked, it is refused everything", async () => {
-    const narrow = await newKey("console-check narrow key", { ends: "2099-12-31", scopes: "responses.*\nsessions.read\nfiles.*\ncontainers.read\nenvironments.read\nharnesses.read\nproviders.read" });
+  await check("a key limited to some actions lists the pages it may read, offers on them only what it may do, and is refused the rest; revoked, it is refused everything", async () => {
+    const scopes = ["responses.read", "responses.write", "sessions.read", "sessions.write", "files.read", "files.write", "containers.read",
+      "environments.read", "harnesses.read", "providers.read"];             // someone who chats, and reads what there is to chat with
+    await go("#/keys");
+    await page.click(".top button:has-text('New key')");
+    expect(await page.locator(".dialog [name=scopes]").count() === 0 && await page.locator(".dialog input[name=scope]").count() > 20,
+      "a key's limits are typed, and not picked from the actions there are");
+    await page.click(".dialog button.quiet:has-text('Cancel')");
+    const narrow = await newKey("console-check narrow key", { ends: "2099-12-31", scopes });
     const kept = (await api("GET", "/v1/keys")).data.find(key => key.name === "console-check narrow key");
-    expect(kept.scopes.length === 7 && kept.expires_at.startsWith("2099-12-31"), "its limits were not kept as typed");
+    expect(kept.scopes.slice().sort().join() === scopes.slice().sort().join() && kept.expires_at.startsWith("2099-12-31"), "its limits were not kept as picked");
     made.keys.push(kept.id);
     await signInAs(narrow);
     const labels = await page.locator("#nav a").allTextContents();
-    expect(labels.join() === "Chat,Sessions", `the sidebar of a key limited to chatting is ${labels}`);
-    await go("#/providers");                                              // a page that is not theirs: the first that is, in its place
+    expect(labels.join() === "Chat,Providers,Environments,Harnesses,Sessions", `the sidebar of a key that chats and reads is ${labels}`);
+    await go("#/providers");                                              // what it may read is shown, and nothing that changes it is offered
+    await page.waitForSelector(`.card:has-text("${PROVIDER}")`);
+    expect(await page.locator("main button").count() === 0, "someone who may only read providers is offered a way to change them");
+    await go("#/harnesses");
+    await page.waitForSelector(`.card:has-text("${HARNESS}")`);
+    expect(await page.locator("main button").count() === 0 && await page.locator("main a.card").count() === 0,
+      "someone who reads harnesses, and not packages, is offered a package to open or a harness to make");
+    await go(`#/environments/${ENVIRONMENT}`);
+    await page.waitForSelector(".head .pill:has-text('Read only')");
+    expect(await page.locator(".head button:has-text('Save')").count() === 0 && await page.locator(".head button:has-text('Delete')").count() === 0
+      && await page.locator(".head button:has-text('Export')").count() === 1, "an environment someone may only read is offered to save or delete");
+    await go(`#/sessions/${[...made.sessions][0]}`);
+    await page.waitForSelector(".head button:has-text('Continue in chat')");                  // theirs to change, and not to delete
+    expect(await page.locator(".head button:has-text('Delete')").count() === 0, "someone who may not delete sessions is offered to");
+    await go("#/usage");                                                  // a page that is not theirs: the first that is, in its place
     await page.waitForSelector(".composer");
     const asked = await fetch(`${URL}/v1/usage`, { headers: { Authorization: `Bearer ${narrow}` } });
     expect(asked.status === 403 && (await asked.json()).error.message.includes("which does not allow usage.read"), "a limited key did what it is limited away from");

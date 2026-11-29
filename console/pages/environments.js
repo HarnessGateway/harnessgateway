@@ -6,7 +6,7 @@ import { drafts, frame, NEW } from "../components/editor.js";
 import { confirm, fail, toast } from "../components/feedback.js";
 import { field, mono, pill, top } from "../components/layout.js";
 import { rows } from "../components/rows.js";
-import { all, del, get, put } from "../lib/api.js";
+import { all, del, get, may, put } from "../lib/api.js";
 import { add, clear, h, icon } from "../lib/dom.js";
 import { download, pickFile } from "../lib/files.js";
 import { lines } from "../lib/format.js";
@@ -132,8 +132,9 @@ async function environment(main, [name, tab = "general"]) {
       } catch (error) { fail(error); }
     },
     onDiscard: () => { drafts.delete(key); isNew ? location.hash = "#/environments" : again(); },
+    canSave: may("environments.write"),
     more: [["Export", () => download(`${draft.name || "environment"}.environment.json`, JSON.stringify({ name: draft.name, ...exported(working) }, null, 2) + "\n", "application/json")],
-           !isNew && ["Delete", () => confirm(`Delete environment ${name}? Requests that name it are refused from then on.`,
+           !isNew && may("environments.delete") && ["Delete", () => confirm(`Delete environment ${name}? Requests that name it are refused from then on.`,
              async () => { await del(at(name)); drafts.delete(key); location.hash = "#/environments"; }), true]].filter(Boolean),
   });
   const changed = () => { draft.dirty = isNew || JSON.stringify(working) !== JSON.stringify(draft.original); view.changed(draft.dirty); };
@@ -158,15 +159,16 @@ async function importFile() {
 
 export async function environments(main, params) {
   if (params[0]) return environment(main, params);
-  const found = await all("/v1/environments", "name");
+  const found = await all("/v1/environments", "name"), canWrite = may("environments.write");
   const many = (count, what) => count > 0 && pill(`${count} ${what}${count === 1 ? "" : "s"}`);
   add(clear(main), top("Environments", "Where turns run: an image, limits, what a sandbox may reach and is given, a script that runs when each one starts, and the harnesses it carries.",
-    h("button", { onclick: importFile }, "Import"), h("a", { href: page(NEW) }, h("button", { class: "primary" }, icon("plus"), "New environment"))),
+    canWrite && [h("button", { onclick: importFile }, "Import"), h("a", { href: page(NEW) }, h("button", { class: "primary" }, icon("plus"), "New environment"))]),
     h("div", { class: "cards" }, found.map(e => h("a", { class: "card", href: page(e.name) },
       h("div", { class: "name" }, e.name, (drafts.get(`environments/${e.name}`) || {}).dirty && pill("Unsaved", "warn")),
       h("div", { class: "line mono" }, e.image),
       h("div", { class: "line" }, `${e.cpus} CPU · ${e.memory_mb} MB · ${e.timeout_s} s a turn · network ${e.network.mode}`),
       h("div", { class: "chips" }, e.harnesses.length ? e.harnesses.map(name => pill(name, "accent")) : pill("no harness yet", "warn"),
         e.scripts.startup.trim() && pill("startup script"), many(Object.keys(e.variables).length, "variable"), many(Object.keys(e.secrets).length, "secret")))),
-      h("a", { class: "card add", href: page(NEW) }, icon("plus"), drafts.has(`environments/${NEW}`) ? "Continue the new environment" : "New environment")));
+      canWrite && h("a", { class: "card add", href: page(NEW) }, icon("plus"), drafts.has(`environments/${NEW}`) ? "Continue the new environment" : "New environment")),
+    !found.length && !canWrite && h("div", { class: "empty" }, "No environment yet."));
 }

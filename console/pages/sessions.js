@@ -3,7 +3,7 @@
 import { inputText, replyNode, said, turnOf } from "../components/conversation.js";
 import { confirm } from "../components/feedback.js";
 import { mono, pill, STATUS, top } from "../components/layout.js";
-import { del, get } from "../lib/api.js";
+import { del, get, may } from "../lib/api.js";
 import { add, clear, h, icon } from "../lib/dom.js";
 import { ago, bytes } from "../lib/format.js";
 import { named, names } from "../lib/names.js";
@@ -15,8 +15,9 @@ async function session(main, id) {
       h("div", {}, h("h1", { class: "mono", style: "font-size:17px" }, id),
         h("div", { class: "sub" }, `${summary.turns} turn${summary.turns === 1 ? "" : "s"} · ${bytes(summary.bytes)} saved · last active ${ago(summary.last_active_at)} · started by ${named(known, summary.owner)}`,
           summary.forked_from_response_id && ` · forked from ${summary.forked_from_response_id}`)),
-      h("div", { class: "acts" }, summary.head_response_id && h("a", { href: `#/chat/open/${id}` }, h("button", {}, "Continue in chat")),
-        h("button", { class: "quiet danger", onclick: () => confirm(`Delete ${id}, with its turns, its snapshots and its files?`,
+      h("div", { class: "acts" }, summary.head_response_id && may("responses.write") && may("sessions.write")
+        && h("a", { href: `#/chat/open/${id}` }, h("button", {}, "Continue in chat")),
+        may("sessions.delete") && h("button", { class: "quiet danger", onclick: () => confirm(`Delete ${id}, with its turns, its snapshots and its files?`,
         async () => { await del(`/v1/sessions/${id}`); location.hash = "#/sessions"; }) }, "Delete"))),
     turns.data.map(turn => {
       const raw = h("div", { class: "raw", hidden: true }, turn.log && [h("h2", {}, "Log"), h("pre", {}, turn.log)],

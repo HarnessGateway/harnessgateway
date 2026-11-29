@@ -1,12 +1,13 @@
 // Harnesses: a card for each, and an editor like an environment's. A harness is a package of files and nothing
 // else, so its first tab is the files themselves, edited here; the other is which environments carry it, since
 // everything about where it runs is an environment's to say. Edits are a working copy, packed and saved once. Out
-// of the console and back in, a harness is its package archive.
+// of the console and back in, a harness is its package archive. Whoever may only read harnesses sees which there
+// are; a package is opened by whoever may read packages, saved by whoever may write harnesses, and deleted by whoever may.
 import { code } from "../../components/code.js";
 import { drafts, frame, NEW } from "../../components/editor.js";
 import { ask, confirm, dialog, fail, toast } from "../../components/feedback.js";
 import { field, mono, pill, top } from "../../components/layout.js";
-import { all, call, del, get, put } from "../../lib/api.js";
+import { all, call, del, get, may, put } from "../../lib/api.js";
 import { pack, unpack } from "../../lib/archive.js";
 import { add, clear, h, icon } from "../../lib/dom.js";
 import { download, pickFile } from "../../lib/files.js";
@@ -122,8 +123,9 @@ async function harness(main, [name, tab = "files"]) {
     subtitle: "A package: install runs once for each environment image, and run once a turn.",
     tabs: [["files", "Files", draft.files.size], ["environments", "Environments", draft.carried.length]], tab, href: id => page(name, id), onSave: save,
     onDiscard: () => { drafts.delete(key); isNew ? location.hash = "#/harnesses" : again(); },
+    canSave: may("harnesses.write"),
     more: [["Export", async () => download(`${target}.tar.gz`, await pack(draft.files))],
-           !isNew && ["Delete", () => confirm(`Delete harness ${name}? It is taken off every environment that carries it.`,
+           !isNew && may("harnesses.delete") && ["Delete", () => confirm(`Delete harness ${name}? It is taken off every environment that carries it.`,
              async () => { await del(at(name)); drafts.delete(key); location.hash = "#/harnesses"; }), true]].filter(Boolean),
   });
   const changed = () => {
@@ -195,17 +197,18 @@ export async function harnesses(main, params) {
   const linked = params[0] === "from" && /^sess_/.test(params[1] || "") && params[2];       // #/harnesses/from/<session>/<folder>
   if (params[0] && !linked) return harness(main, params);
   const [found, environments] = await Promise.all([all("/v1/harnesses", "name"), all("/v1/environments", "name")]);
+  const canWrite = may("harnesses.write"), opens = may("packages.read");
   add(clear(main), top("Harnesses", "The agents you have. Each is a package you own: write one here, import one, or bring in one an agent wrote in a session.",
-    h("button", { class: "quiet", onclick: () => fromSession().catch(fail) }, "From a session"), h("button", { onclick: () => importArchive(found.map(each => each.name)) }, "Import"),
-    h("button", { class: "primary", onclick: create }, icon("plus"), "New harness")),
-    h("div", { class: "cards" }, found.map(each => h("a", { class: "card", href: page(each.name) },
+    canWrite && [h("button", { class: "quiet", onclick: () => fromSession().catch(fail) }, "From a session"), h("button", { onclick: () => importArchive(found.map(each => each.name)) }, "Import"),
+      h("button", { class: "primary", onclick: create }, icon("plus"), "New harness")]),
+    h("div", { class: "cards" }, found.map(each => h(opens ? "a" : "div", { class: "card", href: opens && page(each.name) },
       h("div", { class: "name" }, each.name, (drafts.get(`harnesses/${each.name}`) || {}).dirty && pill("Unsaved", "warn")),
       h("div", { class: "two muted small mono" }, `package ${each.digest.slice(0, 12)}`),
       h("div", { class: "chips" },
         carrying(environments, each.name).length ? carrying(environments, each.name).map(name => pill(name, "accent")) : pill("in no environment", "warn")))),
-      drafts.has(`harnesses/${NEW}`) ? h("a", { class: "card add", href: page(NEW) }, "Continue the new harness")
-        : h("button", { class: "card add", onclick: create }, icon("plus"), "New harness")));
-  if (linked) {
+      canWrite && (drafts.has(`harnesses/${NEW}`) ? h("a", { class: "card add", href: page(NEW) }, "Continue the new harness")
+        : h("button", { class: "card add", onclick: create }, icon("plus"), "New harness"))));
+  if (linked && canWrite) {
     history.replaceState(null, "", "#/harnesses");               // the link is used once: the page is the list from here on
     await fromSession({ session: params[1], path: params.slice(2).join("/") });
   }

@@ -13,9 +13,10 @@ window.addEventListener("beforeunload", event => {
 });
 
 /** The frame around one thing being edited. `tabs` are [id, label, count]; `href(id)` is a tab's address. Returns
- *  where the tab's content goes, and `changed(dirty)` to say whether there is something to save. */
-export function frame(main, { back, backLabel, title, subtitle, tabs, tab, href, isNew, onSave, onDiscard, more = [] }) {
-  const state = pill(isNew ? "Not created yet" : "Unsaved", "warn");
+ *  where the tab's content goes, and `changed(dirty)` to say whether there is something to save. Without `canSave`
+ *  it is the same thing to read: nothing saves it, and it says so. */
+export function frame(main, { back, backLabel, title, subtitle, tabs, tab, href, isNew, onSave, onDiscard, canSave = true, more = [] }) {
+  const state = canSave ? pill(isNew ? "Not created yet" : "Unsaved", "warn") : pill("Read only");
   const save = h("button", { class: "primary", onclick: onSave }, isNew ? "Create" : "Save");
   const discard = h("button", { class: "quiet", onclick: onDiscard }, isNew ? "Cancel" : "Discard");
   const body = h("div", {});
@@ -23,14 +24,14 @@ export function frame(main, { back, backLabel, title, subtitle, tabs, tab, href,
     h("a", { class: "crumb", href: back }, icon("back"), backLabel),
     h("div", { class: "head" },
       h("div", { style: "min-width:0" }, h("h1", {}, title, state), h("div", { class: "sub" }, subtitle)),
-      h("div", { class: "acts" }, more.map(([label, onclick, danger]) => h("button", { class: `quiet${danger ? " danger" : ""}`, onclick }, label)), discard, save)),
+      h("div", { class: "acts" }, more.map(([label, onclick, danger]) => h("button", { class: `quiet${danger ? " danger" : ""}`, onclick }, label)), canSave && [discard, save])),
     h("div", { class: "tabs" }, tabs.map(([id, label, count]) =>
       h("a", { href: href(id), class: id === tab ? "on" : "" }, label, count ? h("span", { class: "n" }, count) : null))),
     body);
-  const changed = dirty => { state.hidden = discard.hidden = !(dirty || isNew); save.disabled = !(dirty || isNew); };
+  const changed = dirty => { if (canSave) { state.hidden = discard.hidden = !(dirty || isNew); save.disabled = !(dirty || isNew); } };
   changed(false);
   main.addEventListener("keydown", event => {       // Ctrl or Cmd with S saves, wherever the cursor is
-    if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); if (!save.disabled) onSave(); }
+    if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); if (canSave && !save.disabled) onSave(); }
   });
   return { body, changed };
 }

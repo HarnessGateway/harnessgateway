@@ -9,6 +9,9 @@ export const session = {
   allows: new Set(),      // the actions they may do, as the platform says: what a page asks before it reads what may not be theirs
 };
 
+/** Whether the person signed in may do an action: what a page asks before it offers something that changes anything. */
+export const may = action => session.allows.has(action);
+
 /** One call. `body` is sent as JSON, or as it is when it is a Blob or a form. A refusal is thrown as an Error whose
  *  message is the platform's own, with the HTTP status on it. `raw` gives the Response instead of its JSON. */
 export async function call(method, path, body, { raw = false, signal } = {}) {
