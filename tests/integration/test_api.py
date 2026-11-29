@@ -1,10 +1,13 @@
 """The public API, over HTTP, with a runner running beside it."""
 
 import asyncio
+import re
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
+import openai
 import pytest
 
 from harnessgateway.api.app import public_app
@@ -112,6 +115,25 @@ async def test_responses_files_and_containers_as_the_openai_api_has_them(http: h
     assert gone.json() == {"id": container, "object": "container.deleted", "deleted": True}
     assert (await http.get(f"/v1/sessions/{done['metadata']['hg_session']}")).status_code == 404
     assert (await http.delete(f"/v1/containers/{container}")).status_code == 404
+
+
+def openai_routes(*sources: str) -> set[tuple[str, str]]:
+    """The routes of some of OpenAI's APIs, as the pinned SDK's own source calls them: each a method and a path."""
+    resources, found = Path(openai.__file__).parent / "resources", set()
+    call = re.compile(r'self\._(get|post|delete|put|patch|get_api_list)\(\s*(?:path_template\(\s*)?f?"(/[^"]+)"')
+    for source in sources:
+        for file in ([resources / source] if source.endswith(".py") else sorted((resources / source).rglob("*.py"))):
+            found |= {("GET" if verb == "get_api_list" else verb.upper(), "/v1" + re.sub(r"\{[^}]*\}", "{}", path))
+                      for verb, path in call.findall(file.read_text())}
+    return found
+
+
+async def test_the_three_openai_apis_have_exactly_openais_routes(platform: Platform):
+    theirs = openai_routes("responses", "files.py", "containers")
+    assert len(theirs) == 21 and ("POST", "/v1/responses") in theirs and ("GET", "/v1/containers/{}/files/{}/content") in theirs
+    ours = {(method, re.sub(r"\{[^}]*\}", "{}", route.path)) for route in public_app(platform).routes
+            for method in (route.methods or set()) - {"HEAD"} if route.path.startswith(("/v1/responses", "/v1/files", "/v1/containers"))}
+    assert ours == theirs, (sorted(ours - theirs), sorted(theirs - ours))    # nothing of the platform's own, and none left unanswered
 
 
 async def test_what_of_an_openai_api_is_not_served_says_so_and_nothing_of_the_platforms_is_under_its_paths(http: httpx.AsyncClient):
