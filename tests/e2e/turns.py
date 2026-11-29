@@ -117,7 +117,7 @@ check("every session's work is listed as that API lists containers, and the rout
 link = call("POST", f"/v1/sessions/{b['metadata']['hg_session']}/view")[1]
 check("a link to a session's work is the platform's own, under a path of its own",
       link["url"].startswith("/view/") and call("GET", link["url"] + "hello.txt", raw=True)[1] == b"hello\n"
-      and call("POST", f"/v1/containers/{files_of(b)[0]}/view")[0] == 404, link)
+      and call("POST", f"/v1/containers/{files_of(b)[0]}/view", raw=True)[0] == 404, link)
 kept = turns_of(b)
 check("a session is the requests and responses it is made of", [each["response"]["id"] for each in kept] == [a["id"], b["id"]]
       and kept[1]["request"]["previous_response_id"] == a["id"] and kept[1]["response"]["output"] == b["output"])
