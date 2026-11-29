@@ -95,3 +95,24 @@ def test_a_requests_credentials_are_bound_to_the_server_they_were_sent_for():
     assert [tool.get("authorization") for tool in cleaned["tools"]] == ["hgs_0", None, "hgs_3", None]       # one with nowhere to go is forgotten
     assert cleaned["tools"][0]["headers"] == {"X-Key": "hgs_1"} and cleaned["tools"][3] == tools[3] and body["tools"] == tools
     assert without_credentials(BODY, lambda: next(made)) == (BODY, [])
+
+
+def test_every_secret_a_request_can_carry_is_hidden_wherever_the_request_holds_it():
+    made = iter(f"hgs_{number}" for number in range(9))
+    policy = {"type": "allowlist", "allowed_domains": ["api.example.com"], "domain_secrets": [
+        {"domain": "api.example.com", "name": "API_KEY", "value": "sk-domain"}, {"domain": "not a host", "name": "X", "value": "sk-nowhere"},
+        {"domain": "api.example.com", "name": "LEFT_OUT"}]}
+    served = {"type": "mcp", "server_label": "found", "server_url": "https://found.example.com/mcp", "authorization": "tok-found"}
+    body = validate({**BODY, "tools": [                                # a container's secrets for a domain, on either tool that has one,
+        {"type": "shell", "environment": {"type": "container_auto", "network_policy": policy}},
+        {"type": "code_interpreter", "container": {"type": "auto", "network_policy": policy}}],
+        "input": [{"type": "tool_search_output", "tools": [served]}]})         # and a tool server an input item carries
+    cleaned, bound = without_credentials(body, lambda: next(made))
+    assert [(secret.value, secret.hosts, secret.placeholder) for secret in bound] == [
+        ("sk-domain", ("api.example.com",), "hgs_0"), ("sk-domain", ("api.example.com",), "hgs_2"), ("tok-found", ("found.example.com",), "hgs_4")]
+    kept = str(cleaned)
+    assert "sk-domain" not in kept and "sk-nowhere" not in kept and "tok-found" not in kept and "sk-domain" in str(body)
+    assert cleaned["tools"][0]["environment"]["network_policy"]["domain_secrets"] == [
+        {"domain": "api.example.com", "name": "API_KEY", "value": "hgs_0"}, {"domain": "not a host", "name": "X", "value": "hgs_1"},
+        {"domain": "api.example.com", "name": "LEFT_OUT"}]
+    assert cleaned["input"][0]["tools"][0]["authorization"] == "hgs_4" and cleaned["model"] == body["model"]
