@@ -88,6 +88,9 @@ async def test_responses_files_and_containers_as_the_openai_api_has_them(http: h
     assert [file["path"] for file in listed] == ["/work/made.txt"]
     assert (await http.get(f"/v1/containers/{container}/files/{listed[0]['id']}/content")).content == b"by the agent"
     assert (await http.get("/v1/containers/cntr_nothing/files")).status_code == 404
+    held = (await http.get("/v1/containers")).json()                              # every session's work, as that API lists containers
+    assert [(each["id"], each["object"], each["name"]) for each in held["data"]] == [(container, "container", done["metadata"]["hg_session"])]
+    assert (held["first_id"], held["has_more"]) == (container, False) and (await http.get(f"/v1/containers?after={container}")).json()["data"] == []
     async with http.stream("POST", "/v1/responses", json={"model": LINE, "input": "more", "stream": True,
                                                           "previous_response_id": done["id"]}) as answer:
         kinds = [line.removeprefix("event: ") async for line in answer.aiter_lines() if line.startswith("event: ")]
@@ -105,6 +108,29 @@ async def test_responses_files_and_containers_as_the_openai_api_has_them(http: h
     assert unkept["status"] == "completed" and (await http.get(f"/v1/responses/{unkept['id']}")).status_code == 404
     assert (await http.delete(f"/v1/files/{uploaded['id']}")).json()["deleted"]
     assert (await http.post("/v1/responses", json=body)).json()["error"]["param"] == "input"       # the file is gone
+    gone = await http.delete(f"/v1/containers/{container}")                       # a container goes with its session, and is all of it
+    assert gone.json() == {"id": container, "object": "container.deleted", "deleted": True}
+    assert (await http.get(f"/v1/sessions/{done['metadata']['hg_session']}")).status_code == 404
+    assert (await http.delete(f"/v1/containers/{container}")).status_code == 404
+
+
+async def test_what_of_an_openai_api_is_not_served_says_so_and_nothing_of_the_platforms_is_under_its_paths(http: httpx.AsyncClient):
+    await setup(http)
+    done = (await http.post("/v1/responses", json={"model": LINE, "input": "x"})).json()
+    container = "cntr_" + done["metadata"]["hg_session"][5:]
+    file = (await http.get(f"/v1/containers/{container}/files")).json()["data"]
+    refusals = {("POST", "/v1/responses/input_tokens"): "counting a request's input tokens is not supported",
+                ("POST", "/v1/responses/compact"): "compacting a conversation is not supported",
+                ("POST", "/v1/containers"): "making a container is not supported",
+                ("POST", f"/v1/containers/{container}/files"): "adding a file to a container is not supported",
+                ("DELETE", f"/v1/containers/{container}/files/cfile_x"): "deleting a container's file is not supported"}
+    for (method, path), why in refusals.items():
+        refused = await http.request(method, path, json={})
+        assert refused.status_code == 400 and refused.json()["error"]["type"] == "invalid_request_error", (method, path, refused.text)
+        assert refused.json()["error"]["message"].startswith(why), refused.text
+        assert (await http.request(method, path, json={}, headers={"Authorization": ""})).status_code == 401     # asked with a key, as any route
+    assert file == [] and (await http.post(f"/v1/containers/{container}/view")).status_code == 404        # a view link is the platform's own:
+    assert (await http.post(f"/v1/sessions/{done['metadata']['hg_session']}/view")).status_code == 200    # it is under a path of its own
 
 
 async def test_sessions_are_their_requests_and_responses_and_usage_is_the_organizations(http: httpx.AsyncClient, platform: Platform):
@@ -143,11 +169,12 @@ async def test_a_link_opens_a_sessions_files_to_a_browser_sandboxed_and_for_a_ti
     await setup(http)
     platform.driver.writes = {"site/index.html": b"<h1>made</h1>", "data.bin": 9 * 1024 * 1024, "empty.txt": b""}
     done = (await http.post("/v1/responses", json={"model": LINE, "input": "build"})).json()
-    container, nobody = "cntr_" + done["metadata"]["hg_session"][5:], {"Authorization": ""}
-    assert (await http.post(f"/v1/containers/{container}/view", headers=nobody)).status_code == 401       # a link is asked for with a key
-    assert (await http.post("/v1/containers/cntr_" + "0" * 26 + "/view")).status_code == 404
-    link = (await http.post(f"/v1/containers/{container}/view")).json()
-    assert link["url"].startswith("/view/") and link["expires_at"] > time.time() + 3000
+    session, nobody = done["metadata"]["hg_session"], {"Authorization": ""}
+    assert (await http.post(f"/v1/sessions/{session}/view", headers=nobody)).status_code == 401           # a link is asked for with a key
+    assert (await http.post("/v1/sessions/sess_" + "0" * 26 + "/view")).status_code == 404
+    assert (await http.post("/v1/sessions/nothing/view")).status_code == 404
+    link = (await http.post(f"/v1/sessions/{session}/view")).json()
+    assert link["object"] == "session.view" and link["url"].startswith("/view/") and link["expires_at"] > time.time() + 3000
     page = await http.get(link["url"] + "site/index.html", headers=nobody)                                # and opened without one
     assert page.status_code == 200 and page.text == "<h1>made</h1>" and page.headers["content-type"] == "text/html; charset=utf-8"
     assert page.headers["content-security-policy"].startswith("sandbox ") and page.headers["x-content-type-options"] == "nosniff"

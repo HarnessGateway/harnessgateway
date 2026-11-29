@@ -9,7 +9,8 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
-from harnessgateway.api.http import FILES_CHANGE_ALL, FILES_READ_ALL, Api, limit_of, listing, may, theirs
+from harnessgateway.api.http import Api, limit_of, listing, may, theirs
+from harnessgateway.domain.permission import everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.errors import Invalid
 from harnessgateway.store.files import File
@@ -22,10 +23,10 @@ def routes(api: Api) -> list[Route]:
     platform = api.platform
     files = platform.files
 
-    async def reached(request: Request, who: Principal, *, to_change: bool = False) -> File:
-        """The file a request names, once it is shown to be the caller's to reach."""
+    async def reached(request: Request, who: Principal, action: str = "files.read") -> File:
+        """The file a request names, once it is shown to be the caller's to read, or to delete."""
         file = await files.get(who.org_id, request.path_params["id"])
-        await theirs(platform, who, file.owner, FILES_CHANGE_ALL if to_change else FILES_READ_ALL)
+        await theirs(platform, who, file.owner, action)
         return file
 
     async def upload(request: Request, who: Principal) -> Any:
@@ -46,7 +47,7 @@ def routes(api: Api) -> list[Route]:
     async def page(request: Request, who: Principal) -> Any:
         """The caller's own files; everyone's, for a caller who may read those."""
         limit = limit_of(request)
-        mine = None if await may(platform, who, FILES_READ_ALL) else who.subject
+        mine = None if await may(platform, who, everyones("files.read")) else who.subject
         found = await files.page(who.org_id, owner=mine, after=request.query_params.get("after"), limit=limit + 1)
         return listing([file.shown() for file in found[:limit]], has_more=len(found) > limit)
 
@@ -59,7 +60,7 @@ def routes(api: Api) -> list[Route]:
                                  headers={"Content-Length": str(file.bytes)})
 
     async def delete(request: Request, who: Principal) -> Any:
-        file = await reached(request, who, to_change=True)
+        file = await reached(request, who, "files.delete")
         await files.delete(who.org_id, file.id, by=who.subject)
         return {"id": file.id, "object": "file", "deleted": True}
 
@@ -67,6 +68,6 @@ def routes(api: Api) -> list[Route]:
         api.route("/v1/files", "POST", "files.write", upload),
         api.route("/v1/files", "GET", "files.read", page),
         api.route("/v1/files/{id}", "GET", "files.read", one),
-        api.route("/v1/files/{id}", "DELETE", "files.write", delete),
+        api.route("/v1/files/{id}", "DELETE", "files.delete", delete),
         api.route("/v1/files/{id}/content", "GET", "files.read", content),
     ]

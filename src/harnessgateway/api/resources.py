@@ -1,4 +1,4 @@
-"""Providers, environments and harnesses: one shape with one set of verbs. PUT makes or replaces."""
+"""Providers, environments, and harnesses: one shape with one set of verbs. PUT makes or replaces."""
 
 from functools import partial
 from typing import Any
@@ -75,8 +75,8 @@ def routes(api: Api) -> list[Route]:
 
     async def package(request: Request, who: Principal) -> Any:
         """A harness's package, as the archive PUT takes: so a harness can be kept, moved and changed. It is asked
-        for as changing harnesses is: whoever only names a harness in a request reads that it is there, and takes
-        nothing of how it is built."""
+        for as reading packages, not harnesses: whoever only names a harness in a request reads that it is there,
+        and takes nothing of how it is built."""
         found = await resources.get(who.org_id, "harnesses", request.path_params["name"])
         filename = f"{found.name}.tar.gz"
         return Response(await resources.package(who.org_id, found.spec["digest"]), media_type="application/gzip",
@@ -89,10 +89,10 @@ def routes(api: Api) -> list[Route]:
         return {"name": name, "deleted": True}
 
     return [
-        api.route("/v1/harnesses/{name}/package", "GET", "harnesses.write", package),
+        api.route("/v1/harnesses/{name}/package", "GET", "packages.read", package),
         *(route for kind in KINDS for route in (              # the same four verbs for each of the three kinds
             api.route(f"/v1/{kind}", "GET", f"{kind}.read", partial(listed, kind)),
             api.route(f"/v1/{kind}/{{name}}", "GET", f"{kind}.read", partial(one, kind)),
             api.route(f"/v1/{kind}/{{name}}", "PUT", f"{kind}.write", partial(apply, kind)),
-            api.route(f"/v1/{kind}/{{name}}", "DELETE", f"{kind}.write", partial(delete, kind)))),
+            api.route(f"/v1/{kind}/{{name}}", "DELETE", f"{kind}.delete", partial(delete, kind)))),
     ]

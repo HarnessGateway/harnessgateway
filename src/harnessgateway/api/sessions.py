@@ -7,11 +7,11 @@ from typing import Any
 from starlette.requests import Request
 from starlette.routing import Route
 
-from harnessgateway.api.http import READ_ALL, Api, limit_of, listing, may, reaches
+from harnessgateway.api.http import SESSION_DELETE, SESSION_READ, Api, limit_of, listing, may, session_named
 from harnessgateway.domain.line import NONE
+from harnessgateway.domain.permission import everyones
 from harnessgateway.domain.principal import Principal
-from harnessgateway.errors import NotFound
-from harnessgateway.ids import container_of, is_id
+from harnessgateway.ids import container_of
 from harnessgateway.store.sessions import Session
 from harnessgateway.store.turns import Turn
 
@@ -45,33 +45,27 @@ def routes(api: Api) -> list[Route]:
     platform = api.platform
     sessions = platform.sessions
 
-    def session_id(request: Request) -> str:
-        if not is_id(request.path_params["id"], "session"):
-            raise NotFound(f"there is no session {request.path_params['id']}")
-        return str(request.path_params["id"])
-
     async def page(request: Request, who: Principal) -> Any:
         limit = limit_of(request)
-        mine = None if await may(platform, who, READ_ALL) else who.subject
+        mine = None if await may(platform, who, everyones(SESSION_READ)) else who.subject
         found = await sessions.page(who.org_id, owner=mine, after=request.query_params.get("after"), limit=limit + 1)
         return listing([_session(session) for session in found[:limit]], has_more=len(found) > limit)
 
     async def one(request: Request, who: Principal) -> Any:
-        await reaches(platform, who, session_id(request))
-        return _session(await sessions.get(who.org_id, session_id(request)))
+        return _session(await sessions.get(who.org_id, await session_named(platform, who, request.path_params["id"])))
 
     async def turns(request: Request, who: Principal) -> Any:
-        await reaches(platform, who, session_id(request))
-        return listing([_turn(turn) for turn in await sessions.turns(who.org_id, session_id(request))])
+        session_id = await session_named(platform, who, request.path_params["id"])
+        return listing([_turn(turn) for turn in await sessions.turns(who.org_id, session_id)])
 
     async def delete(request: Request, who: Principal) -> Any:
-        await reaches(platform, who, session_id(request), to_change=True)
-        await platform.remove_session(who.org_id, session_id(request), by=who.subject)
-        return {"id": request.path_params["id"], "object": "session", "deleted": True}
+        session_id = await session_named(platform, who, request.path_params["id"], SESSION_DELETE)
+        await platform.remove_session(who.org_id, session_id, by=who.subject)
+        return {"id": session_id, "object": "session", "deleted": True}
 
     return [
-        api.route("/v1/sessions", "GET", "sessions.read", page),
-        api.route("/v1/sessions/{id}", "GET", "sessions.read", one),
-        api.route("/v1/sessions/{id}", "DELETE", "sessions.write", delete),
-        api.route("/v1/sessions/{id}/turns", "GET", "sessions.read", turns),
+        api.route("/v1/sessions", "GET", SESSION_READ, page),
+        api.route("/v1/sessions/{id}", "GET", SESSION_READ, one),
+        api.route("/v1/sessions/{id}", "DELETE", SESSION_DELETE, delete),
+        api.route("/v1/sessions/{id}/turns", "GET", SESSION_READ, turns),
     ]

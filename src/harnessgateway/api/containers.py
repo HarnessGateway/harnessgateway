@@ -1,5 +1,6 @@
-"""The OpenAI Containers API, read-only: a session's work, as its latest saved turn left it. It is how what an
-agent made is fetched, by any client that already speaks that API."""
+"""The OpenAI Containers API: a session's work, as its latest saved turn left it. It is how what an agent made is
+listed, fetched, and removed with its session, by any client that already speaks that API. A container is made by
+a response and written by its turns, so the routes of that API that make one, or change its files, say so."""
 
 import hashlib
 from collections import OrderedDict
@@ -9,7 +10,8 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
-from harnessgateway.api.http import Api, page_of, reaches
+from harnessgateway.api.http import SESSION_DELETE, SESSION_READ, Api, limit_of, listing, may, page_of, reaches
+from harnessgateway.domain.permission import everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.domain.snapshot import Entry
 from harnessgateway.errors import NotFound
@@ -19,6 +21,8 @@ from harnessgateway.store.sessions import Session
 
 _WORK = "work/"                                # a container shows the work folder; the mind is the agent's own
 _KEPT = 16
+_MADE_BY_TURNS = ("is not supported: a container is a session's work, made by a response and written by its turns. "
+                  "Give an agent a file by uploading it (POST /v1/files) and naming it in a request's input")
 
 
 class Work:
@@ -48,16 +52,24 @@ def routes(api: Api) -> list[Route]:
         """A file's id in a container: made from its path, so it is the same for as long as the path is there."""
         return f"cfile_{hashlib.sha256(path.encode()).hexdigest()[:32]}"
 
-    async def work(who: Principal, container: str) -> tuple[Session, dict[str, Entry]]:
-        org_id = who.org_id
+    async def session(who: Principal, container: str, action: str = SESSION_READ) -> Session:
+        """The session whose work a container is, once it is the caller's to read, or to delete."""
         try:
             if not is_id(container, "container"):
                 raise NotFound(container)
-            session = await sessions.get(org_id, session_of(container))
+            found = await sessions.get(who.org_id, session_of(container))
         except NotFound:
             raise NotFound(f"there is no container {container}") from None
-        await reaches(api.platform, who, session.id)
-        return session, await made.files(org_id, session.id)
+        await reaches(api.platform, who, found.id, action)
+        return found
+
+    async def work(who: Principal, container: str) -> dict[str, Entry]:
+        return await made.files(who.org_id, (await session(who, container)).id)
+
+    def held(found: Session) -> dict[str, Any]:
+        return {"id": container_of(found.id), "object": "container", "name": found.id, "status": "running",
+                "created_at": int(found.created_at.timestamp()),
+                "last_active_at": int(found.last_active_at.timestamp())}
 
     def shown(container: str, path: str, entry: Entry) -> dict[str, Any]:
         return {"id": file_id(path), "object": "container.file", "container_id": container,
@@ -66,20 +78,30 @@ def routes(api: Api) -> list[Route]:
 
     async def find(request: Request, who: Principal) -> tuple[str, Entry]:
         container, wanted = request.path_params["id"], request.path_params["file"]
-        for path, entry in (await work(who, container))[1].items():
+        for path, entry in (await work(who, container)).items():
             if file_id(path) == wanted:
                 return path, entry
         raise NotFound(f"container {container} has no file {wanted}")
 
+    async def page(request: Request, who: Principal) -> Any:
+        """The work of every session the caller may read, most recently active first."""
+        limit, after = limit_of(request), request.query_params.get("after")
+        mine = None if await may(api.platform, who, everyones(SESSION_READ)) else who.subject
+        found = await sessions.page(who.org_id, owner=mine, after=session_of(after) if after else None, limit=limit + 1)
+        return listing([held(each) for each in found[:limit]], has_more=len(found) > limit)
+
     async def one(request: Request, who: Principal) -> Any:
-        session, _ = await work(who, request.path_params["id"])
-        return {"id": container_of(session.id), "object": "container", "name": session.id, "status": "running",
-                "created_at": int(session.created_at.timestamp()),
-                "last_active_at": int(session.last_active_at.timestamp())}
+        return held(await session(who, request.path_params["id"]))
+
+    async def delete(request: Request, who: Principal) -> Any:
+        """A container goes with its session, and is all of it: its turns, its snapshots, and its folders."""
+        found = await session(who, request.path_params["id"], SESSION_DELETE)
+        await api.platform.remove_session(who.org_id, found.id, by=who.subject)
+        return {"id": container_of(found.id), "object": "container.deleted", "deleted": True}
 
     async def files(request: Request, who: Principal) -> Any:
         container = request.path_params["id"]
-        found = (await work(who, container))[1]
+        found = await work(who, container)
         return page_of([shown(container, path, entry) for path, entry in found.items()], request)
 
     async def file(request: Request, who: Principal) -> Any:
@@ -92,8 +114,13 @@ def routes(api: Api) -> list[Route]:
                                  headers={"Content-Length": str(entry.size)})
 
     return [
+        api.route("/v1/containers", "GET", "containers.read", page),
+        api.refuses("/v1/containers", "POST", f"making a container {_MADE_BY_TURNS}"),
         api.route("/v1/containers/{id}", "GET", "containers.read", one),
+        api.route("/v1/containers/{id}", "DELETE", "containers.delete", delete),
         api.route("/v1/containers/{id}/files", "GET", "containers.read", files),
+        api.refuses("/v1/containers/{id}/files", "POST", f"adding a file to a container {_MADE_BY_TURNS}"),
         api.route("/v1/containers/{id}/files/{file}", "GET", "containers.read", file),
+        api.refuses("/v1/containers/{id}/files/{file}", "DELETE", f"deleting a container's file {_MADE_BY_TURNS}"),
         api.route("/v1/containers/{id}/files/{file}/content", "GET", "containers.read", content),
     ]

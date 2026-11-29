@@ -54,7 +54,7 @@ class Turn:
     used: dict[str, Any] | None                # what its sandbox used; None when it never started
     snapshot_id: str | None
     store: bool                                # False: nothing of it is kept once it is answered
-    principal: str | None                      # who sent it
+    principal: str                             # who sent it
     key_id: str | None                         # the API key they sent it with; None: they came with none
     log: str
     created_at: datetime
