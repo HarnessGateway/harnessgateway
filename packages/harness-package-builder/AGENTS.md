@@ -68,7 +68,7 @@ A request becomes a turn. A turn is `run`, once, in a sandbox. What `run` prints
 | `run` | Runs once a turn, in `/work`, with `$HOME` at `/mind` |
 | `$HG_TURN/request.json` | The developer's request, exactly as it was sent |
 | `$HG_TURN/previous.json` | The response this request continues from, or `null` |
-| `$HG_TURN/handover.txt` | Who worked on the session before, and where each keeps its memory. Empty unless another harness did |
+| `$HG_TURN/handover.txt` | The session's handover log: each turn before this one, which harness ran it, and where that harness stores its mind. Empty for a session's first turn |
 | `$HG_TURN/files/<id>/<name>` | Each uploaded file the request names |
 | `$HG_PROVIDER_ANTHROPIC`, `$HG_PROVIDER_OPENAI_RESPONSES`, `$HG_PROVIDER_OPENAI_CHAT`, `$HG_PROVIDER_GEMINI` | The provider's base URL for each API it speaks. With `$HG_MODEL` and `$HG_PROVIDER_KEY` |
 | `$HG_STATE` | A folder in the mind for the package's own small values |

@@ -108,12 +108,12 @@ given its own sub-folders with `volume-subpath`, and never the volume.
 ## Handover
 
 A session may change harness from one turn to the next, and the platform hands the new one nothing that was said.
-It writes the session's handover history into the turn's inputs (`handover.txt`): every stint, which is consecutive
-turns on one model line, with its responses, and for each harness the note its own package left of where its memory
-is (`$HG_STATE/memory`, read from the snapshot the turn continues from). The harness reads what it needs from the
-mind, which every harness of a session shares.
+It writes the session's handover log into every turn's inputs after the first (`handover.txt`): one entry for each
+turn before this one, with its response, the harness that ran it, the model line it ran on, and the note that
+harness's own package left of where it stores its mind (`$HG_STATE/memory`, read from the snapshot the turn
+continues from). The harness reads what it needs from the mind, which every harness of a session shares.
 
-The history is derived from the turn chain, so it is stored nowhere and follows a fork by itself. Only a package
+The log is derived from the turn chain, so it is stored nowhere and follows a fork by itself. Only a package
 knows where its harness keeps its record, so only a package says; the words around what it says are in
 `domain/handover.py`, the one place, and are the same for every harness.
 

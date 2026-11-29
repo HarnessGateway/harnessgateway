@@ -163,7 +163,7 @@ def context(request, told, session):
     too long for an argument, so a file, and read anew every turn, where Claude Code would otherwise keep the
     first turn's for the whole session and this request's instructions would never reach it. The package itself,
     as a plugin: its skill is found there. Its own session, resumed. And, said first in the message, how the turn
-    before ended if it did not finish, and the session's handover history when another harness worked on it."""
+    before ended if it did not finish, and the session's handover log: who ran each turn before this one."""
     before = (json.loads(read(os.path.join(TURN, "previous.json"))) or {}).get("status")
     cut = f"Your last turn did not finish: it ended as {before}." if before not in (None, "completed") else ""
     first = [{"type": "text", "text": text} for text in (cut, read(os.path.join(TURN, "handover.txt")).strip()) if text]

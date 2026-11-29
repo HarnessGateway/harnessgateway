@@ -6,7 +6,7 @@ version, which the platform reports.
 
 from typing import Literal
 
-VERSION = 3
+VERSION = 4
 ApiName = Literal["anthropic", "openai-responses", "openai-chat", "gemini"]     # the provider APIs a harness may speak
 
 SANDBOX_UID = 10000                            # who everything in a sandbox runs as: never root

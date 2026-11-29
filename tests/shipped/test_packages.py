@@ -88,9 +88,9 @@ def test_the_builder_is_told_who_it_is_the_contract_and_every_schema_in_full_eac
     # one function for each primitive of a harness, which together are the command: it is the example a package is written from
     assert args[:len(run.control_flow())] == run.control_flow() and args[-len(run.output({})):] == run.output({})
     assert all(callable(getattr(run, name)) for name in ("as_input", "context", "model_interface", "output", "control_flow"))
-    cut = load_run(tmp_path, **{"previous.json": '{"status": "cancelled"}', "handover.txt": "Handover. Other agent harnesses worked on this session.\n"})
+    cut = load_run(tmp_path, **{"previous.json": '{"status": "cancelled"}', "handover.txt": "Handover log for this session.\n"})
     assert [block["text"] for block in cut.command({"input": "Carry on."}, None)[2]["message"]["content"]] == [      # the handover before the person's words
-        "Your last turn did not finish: it ended as cancelled.", "Handover. Other agent harnesses worked on this session.", "Carry on."]
+        "Your last turn did not finish: it ended as cancelled.", "Handover log for this session.", "Carry on."]
 
 
 def test_the_builder_gives_its_cli_every_field_of_the_request_the_cli_has_a_flag_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

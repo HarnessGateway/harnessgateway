@@ -36,8 +36,9 @@ command = request["input"] if isinstance(request["input"], str) else "\\n".join(
     part["text"] for item in request["input"] if item.get("role") == "user" and isinstance(item.get("content"), list)
     for part in item["content"] if part.get("type") == "input_text")
 
-# 2. When another harness worked on the session before this one, handover.txt says who, and where each keeps
-#    its memory. Give its text to the CLI before the person's words. (A shell reads nothing: here it is unused.)
+# 2. After a session's first turn, handover.txt is its handover log: which harness ran each turn before this one,
+#    and where each stores its mind. Give its text to the CLI before the person's words. (A shell reads nothing:
+#    here it is unused.)
 with open(os.path.join(os.environ["HG_TURN"], "handover.txt"), encoding="utf-8") as file:
     handover = file.read()
 

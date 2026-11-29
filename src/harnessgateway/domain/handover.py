@@ -1,36 +1,26 @@
-"""A handover: a turn whose harness is not the harness of the turn before it. The new harness is given nothing of
-what was said: it is told who worked on the session and where each keeps its memory, and reads up by itself."""
+"""The handover log: what every turn after a session's first is told of the turns before it. Nothing of what was
+said is in it. One entry for each earlier turn says which harness ran it, on which model line, and where that
+harness stores its mind: the harness of this turn reads up by itself, with its own tools."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from harnessgateway.domain import contract
 
-NOTE_MAX = 16 * 1024                           # the longest note of where a harness's memory is that is repeated
+NOTE_MAX = 16 * 1024                           # the longest note of where a harness's mind is that is repeated
 
 
 @dataclass(frozen=True)
-class Stint:
-    """Consecutive turns of a session run with the same model line."""
+class Ran:
+    """An earlier turn of a session: its response, the harness that ran it, and the model line it ran on."""
 
+    response: str
     harness: str
     line: str
-    responses: tuple[str, ...]
-
-
-def stints(past: Sequence[tuple[str, str, str]]) -> list[Stint]:
-    """A chain as its stints. `past` is each earlier turn's response id, harness and model line, oldest first."""
-    found: list[Stint] = []
-    for response, harness, line in past:
-        if found and found[-1].line == line:
-            found[-1] = replace(found[-1], responses=(*found[-1].responses, response))
-        else:
-            found.append(Stint(harness, line, (response,)))
-    return found
 
 
 def note_path(harness: str) -> str:
-    """Where a harness's package says where its memory is: what its `run` writes as `$HG_STATE/memory`."""
+    """Where a harness's package says where its mind is: what its `run` writes as `$HG_STATE/memory`."""
     return f"{contract.MIND}/{contract.STATE_DIR}/{harness}/{contract.MEMORY}"
 
 
@@ -39,30 +29,31 @@ def pointer(harness: str) -> str:
     return f"it says where in {note_path(harness)}"
 
 
-def handover(worked: Sequence[Stint], harness: str, notes: Mapping[str, str | None]) -> str:
-    """What a harness is told when it takes a session over: the session's handover history, in words. Nothing
-    when the turn before was its own, or there was none. `notes` is each other harness's note of where its
-    memory is; None for one that left none."""
-    if not worked or worked[-1].harness == harness:
+def handover(past: Sequence[Ran], harness: str, notes: Mapping[str, str | None]) -> str:
+    """What a turn's harness is told of the session it works on: the handover log, in words. Nothing for a
+    session's first turn. `past` is every turn before this one, oldest first; `notes` is each other harness's
+    note of where its mind is, None for one that left none."""
+    if not past:
         return ""
 
-    def memory(stint: Stint) -> str:
-        if stint.harness == harness:
-            return "This is the harness you are: its memory is your own."
-        note = (notes.get(stint.harness) or "").strip()
-        return "Its memory: " + (note.replace("\n", "\n   ") or f"it left no note of where; look in {contract.MIND}.")
+    def stores(ran: Ran) -> str:
+        if ran.harness == harness:
+            return "This is the harness you are: its mind is your own."
+        note = (notes.get(ran.harness) or "").strip().replace("\n", "\n   ")
+        return "Stores its mind in: " + (note or f"it left no note of where; look in {contract.MIND}.")
 
     return "\n".join([
-        "Handover. Other agent harnesses worked on this session before this turn. To the person you are all one "
-        "assistant: carry on from where the last one stopped.",
+        "Handover log for this session. To the person, every harness that works on it is one assistant: carry on "
+        "from where the last turn stopped.",
         "",
         "Nothing of what was said or done is repeated here. Every harness of a session shares its two folders: the "
-        f"mind ({contract.MIND}, which is $HOME), where each keeps its own memory of the session, and the work "
+        f"mind ({contract.MIND}, which is $HOME), where each stores its own memory of the session, and the work "
         f"({contract.WORK}), which holds what the session is working on. Read what you need from them before you "
         "answer.",
         "",
-        "Who worked on the session, oldest first:",
+        "Each turn before this one, oldest first: which harness ran it, on which model line, and where that harness "
+        "stores its mind.",
         "",
-        *(f"{number}. {stint.harness}, as {stint.line}: {', '.join(stint.responses)}\n   {memory(stint)}"
-          for number, stint in enumerate(worked, 1)),
+        *(f"Turn {number}. {ran.response}: {ran.harness}, on {ran.line}\n   {stores(ran)}"
+          for number, ran in enumerate(past, 1)),
     ]) + "\n"
