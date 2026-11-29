@@ -3,6 +3,47 @@
 What changed in each version, for someone who runs the platform. A version that asks anything of them beyond the
 two commands of an update is a new major version, and says what.
 
+## 2.0.0
+
+The session is the boundary: a turn runs in a session, on the environment, the harness, the provider, and the model
+its line names, and whoever sends it must be allowed each of them. **2.0.0 is installed fresh**: an installation of
+1.x is not upgraded, and a key's scopes are written anew.
+
+- **Three verbs.** Every route names what it does as `noun.read`, `noun.write`, or `noun.delete`: a `GET` reads,
+  a `DELETE` deletes, and anything else writes. A scope `providers.write` no longer deletes.
+- **Everyone's is a scope, not a verb.** Reaching a session, a key, or an uploaded file that is someone else's is
+  the same action with `:all` (`sessions.read:all`), where it was `sessions.read_all`. A pattern without `:all`
+  never allows an action with it, so `*.*` is everything of one's own and `*.*:all` is everything.
+- **Running a turn is using what its line names.** `POST /v1/responses` asks to read the environment, the harness,
+  and the provider (`environments.read`, `harnesses.read`, `providers.read`), before any of them is said to exist.
+  A key limited to `responses.*` alone runs nothing.
+- **Continuing a session is changing it.** A request with `previous_response_id` asks `sessions.write`, and
+  `DELETE /v1/sessions/{id}` asks `sessions.delete`.
+- **A scope that matches nothing is refused.** `POST /v1/keys` refuses a pattern that matches no action this
+  installation has (a misspelt noun), where it kept it and allowed nothing.
+- **The handover is a log, given every turn.** `handover.txt` holds one entry for each turn before this one: its
+  response, the harness that ran it, the model line it ran on, and where that harness stores its mind. It is
+  written for every turn after a session's first, where it was written only when the harness changed. The
+  package contract is version 4.
+- **OpenAI's Containers API lists and deletes.** `GET /v1/containers` is every session's work, and
+  `DELETE /v1/containers/{id}` deletes the session. The routes of OpenAI's APIs that are not served
+  (`POST /v1/containers`, a container's file made or deleted, `POST /v1/responses/input_tokens`,
+  `POST /v1/responses/compact`) answer with why, where they answered 404.
+- **The view link is the platform's own**, at `POST /v1/sessions/{id}/view`, where it was under OpenAI's
+  Containers path. A test holds the three OpenAI APIs to exactly the routes the pinned SDK has.
+- **A harness's package is read as `packages.read`**, where it asked for `harnesses.write`.
+- **Every secret a request can carry is hidden.** A container's secret for a domain (`domain_secrets`, on the
+  shell and code interpreter tools) and an MCP tool inside an input item are replaced by placeholders, as an MCP
+  tool's credentials already were.
+- **The console shows each person what they may read, and offers what they may do.** A page is listed for whoever
+  may read what it shows; making, saving, and deleting are offered to whoever may. A key's limits are picked from
+  the actions there are, not typed.
+- **One schema file.** `0002_keys.sql` and `0003_files.sql` are folded into `0001_core.sql`.
+- **For an edition:** `make_key` takes the `Api` (it checks scopes against `api.actions`); `theirs` and `reaches`
+  take the action, and ask for it with `:all`; `permission.known`, `permission.everyones`, and
+  `permission.is_action` are new; `api.refuses(path, method, why)` makes a route that says why it is not served.
+  A route whose action is not `noun.read`, `noun.write`, or `noun.delete` stops the start.
+
 ## 1.2.0
 
 The core is for one person, and a key acts as them. What a caller makes is theirs, and every key is accountable.

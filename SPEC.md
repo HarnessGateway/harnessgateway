@@ -4,8 +4,8 @@ This page is everything needed to build the platform with no other context. It s
 promises, how each part works, which file holds which part, and in what order to build them. Where this page and
 the code disagree, this page is right and the code is a bug.
 
-It is version **1.2.0** of the open-source, self-hosted community edition, whose installations are upgraded in
-place since 1.0.0 (section 14.3). It is also the bottom of three layers, each a container image built on the one
+It is version **2.0.0** of the open-source, self-hosted community edition, whose installations are upgraded in
+place since 2.0.0 (section 14.3). It is also the bottom of three layers, each a container image built on the one
 below it and each a package the core loads (section 15):
 
 | Layer | Repository | What it is |
@@ -30,6 +30,11 @@ parts is changing one string: the request, the session, and the files stay the s
 In one sentence: **a Responses request becomes a turn; a turn runs one harness package in one sandbox; what the
 package prints becomes the response.**
 
+**The session is the boundary.** A session is a mind and a work: two folders, and the record of the turns that
+ran on them. A turn is executed in a session, on the environment, with the harness, the provider, and the model its
+line names. None of those four holds anything of the session, so any of them may change from one turn to the next,
+and whoever sends a turn must be allowed each of them (section 4.1).
+
 ## 2. The rules every decision is held to
 
 1. **The schema is OpenAI's, exactly.** A request is checked against the OpenAI SDK's own description of one, every
@@ -44,8 +49,8 @@ package prints becomes the response.**
 5. **The environment is the only door.** What a turn may reach and hold (image, limits, network, variables,
    secrets) is said by its environment, never by a package.
 6. **The platform holds state and facts; the agent does the reading.** A session's state is two folders, saved
-   after every turn. A handover gives a harness no history: it is told who worked before and where their memory
-   is, and reads up by itself.
+   after every turn. A harness is given no history: the handover log tells it which harness ran each turn before,
+   and where each stores its mind, and it reads up by itself.
 7. **KISS, DRY, SRP.** Every module has one job, said in its first line. Every line is justified. A rule lives in
    one place.
 8. **What must not happen is written down, and checked.** A program is also the things it refuses. Every boundary
@@ -73,15 +78,17 @@ package prints becomes the response.**
 | **Mind** | `/mind`, which is `$HOME` in a sandbox: where a harness keeps its own memory |
 | **Work** | `/work`, the working directory: what the session is working on |
 | **Snapshot** | What the mind and the work held when a turn ended (`snap_…`) |
-| **Stint** | Consecutive turns of a session run with the same model line |
-| **Handover** | A turn whose harness is not the harness of the turn before it |
+| **Handover log** | What every turn after a session's first is told of the turns before it: which harness ran each, and where that harness stores its mind |
+| **Action** | What a route does, as `noun.read`, `noun.write`, or `noun.delete`; with `:all`, to what is someone else's |
 | **Sandbox** | The one hardened container a turn's `run`, or a package's `install`, runs in |
 | **Grant** | What one running sandbox may reach, with its secrets, kept only while it runs |
 
 ## 4. The Responses API
 
 `POST /v1/responses`, `GET /v1/responses/{id}`, `DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`,
-`GET /v1/responses/{id}/input_items`. Authentication is `Authorization: Bearer <API key>`.
+`GET /v1/responses/{id}/input_items`. Authentication is `Authorization: Bearer <API key>`. The API's two other
+routes, `POST /v1/responses/input_tokens` and `POST /v1/responses/compact`, are answered with why they are not
+served (section 11.3).
 
 ### 4.1 Accepting a request
 
@@ -101,15 +108,21 @@ In this order; the first failure is the answer, as the OpenAI error envelope
 5. `metadata` has at most 16 pairs, none with a key beginning `hg_` (the platform writes those).
 6. `store: false` with `background: true` is refused: a background response is fetched later.
 7. The model line parses (four parts; the last may hold slashes and is at most 200 characters; the first three
-   are names: 1 to 63 characters of `a-z`, `0-9`, and `-`). Each named definition exists, and the environment
-   carries the harness. `none/none` names no provider; `none` on one side only is refused.
-8. `previous_response_id`, when given, names a response that exists, in a session the caller may change (their
-   own, or anyone's: section 5.5), that has ended, and left a snapshot whose bytes fit the named environment's
+   are names: 1 to 63 characters of `a-z`, `0-9`, and `-`). **The caller may read each part it names**: running a
+   turn is using them, so `environments.read`, `harnesses.read`, and, when the line names a provider,
+   `providers.read` are asked, before any of them is said to exist. Then each named definition exists, and the
+   environment carries the harness. `none/none` names no provider; `none` on one side only is refused.
+8. `previous_response_id`, when given, is asked for as changing a session (`sessions.write`): to continue one, or
+   to fork one, is to change it. It names a response that exists, in a session the caller may change (their own,
+   or anyone's: section 5.5), that has ended, and left a snapshot whose bytes fit the named environment's
    `disk_mb`.
 9. Every `file_id` in `input` (`input_file`, `input_image`) names an uploaded file the caller may read (their own,
    or anyone's: section 11.2).
-10. Credentials in the request (an MCP tool's `authorization` and `headers`) are replaced by placeholders, and
-    each real value is bound to that server's host and sealed beside the turn until it ends.
+10. Credentials in the request are replaced by placeholders, and each real value is bound to where the request
+    says it goes and sealed beside the turn until it ends: an MCP tool's `authorization` and `headers`, bound to
+    that server's host, and a container's secrets for a domain (`domain_secrets`, on the shell and code
+    interpreter tools), each bound to its domain. They are found among the request's tools, and in an item of its
+    input that carries tools.
 11. The `before_turn` seam may refuse it.
 
 Then a turn is queued and `response.created` is its event 0.
@@ -224,8 +237,9 @@ Its owner reaches a session as they always did. Anyone else who reaches one is r
 
 | Action | Asked when someone who is not the owner |
 |---|---|
-| `sessions.read_all` | Reads the session, its turns, one of its responses or its input items, its container or a file of it, makes a view link to it, or takes a package from its work |
-| `sessions.write_all` | Continues or forks from one of its responses, cancels or deletes one, or deletes the session |
+| `sessions.read:all` | Reads the session, its turns, one of its responses or its input items, its container or a file of it, makes a view link to it, or takes a package from its work |
+| `sessions.write:all` | Continues or forks from one of its responses, or cancels or deletes one |
+| `sessions.delete:all` | Deletes the session, by its own route or as its container |
 
 `GET /v1/sessions` lists every session of the organization for a caller who may read all of them, and the caller's
 own for one who may not. What someone continues in another's session stays that session's owner's; what they fork
@@ -233,18 +247,19 @@ from it is their own.
 
 The core has one person, its owner, and every key acts as them (section 11.1): so with the core alone every session
 is the owner's, whichever key started it. An edition with people decides who else may reach one: there, a session is
-private to whoever started it unless their role says otherwise. The two actions are named so that a role's `*.read` or `*.write`
-does not match them: reading everything of an organization's is not reading everyone's conversations.
+private to whoever started it unless their role says otherwise. A pattern without `:all` never matches an action
+with it (section 11.1): reading everything of an organization's is not reading everyone's conversations.
 
 So that a client knows which `owner` is itself, every answer to an authenticated caller names that caller in the
 header `hg-subject`. It is a header, as OpenAI's own API names the caller's organization in one: nothing is added
 to a response's fields.
 
-## 6. Handover
+## 6. The handover log
 
-A turn is a **handover** when its harness is not the harness of the turn before it in its chain. The platform gives
-the new harness no conversation. It writes one file, `handover.txt`, into the turn's inputs: the session's handover
-history, in words.
+A session may change harness from one turn to the next. The platform gives a harness no conversation. It writes
+one file, `handover.txt`, into the inputs of every turn after a session's first: the session's handover log, in
+words. It is a pointer, as a memory file is: the harness reads what it needs with its own tools, from the mind
+every harness of the session shares.
 
 ### 6.1 What a package does for the next harness
 
@@ -254,39 +269,41 @@ Two duties, both things only a package can know:
    that keeps it elsewhere is pointed into the mind by its package. Anything outside the mind and the work is gone
    with the sandbox.
 2. **Say where it is.** `run` writes `$HG_STATE/memory`: a short text, in the package's own words, of where its
-   harness keeps its record of the session, as paths in the mind, and in what form.
+   harness stores its record of the session, as paths in the mind, and in what form.
 
 ### 6.2 What the platform writes
 
-The history is derived from the turn chain, so it costs no storage and follows forks by itself. Stints are
-consecutive turns with the same model line, oldest first. For each harness in the chain the platform reads that
-harness's note, `mind/.harnessgateway/<harness>/memory`, from the parent snapshot's manifest and chunks. A note
-longer than 16 KiB is not copied: the history gives its path instead.
+The log is derived from the turn chain, so it costs no storage and follows forks by itself. It has one entry for
+each turn before this one, oldest first: the turn's number in the chain, its response, the harness that ran it,
+and the model line it ran on. Under each is where that harness stores its mind: that harness's note,
+`mind/.harnessgateway/<harness>/memory`, read from the parent snapshot's manifest and chunks. A note longer than
+16 KiB is not copied: the entry gives its path instead. An entry of the harness the turn itself runs says so.
 
-`handover.txt` is empty unless the turn is a handover. Then it is this, with the session's own values (each
-paragraph is one line; they are wrapped here to fit the page):
+`handover.txt` is empty for a session's first turn, which nothing came before. For every other turn it is this,
+with the session's own values (each paragraph is one line; they are wrapped here to fit the page):
 
 ```
-Handover. Other agent harnesses worked on this session before this turn. To the person you are all one
-assistant: carry on from where the last one stopped.
+Handover log for this session. To the person, every harness that works on it is one assistant: carry on from
+where the last turn stopped.
 
 Nothing of what was said or done is repeated here. Every harness of a session shares its two folders: the mind
-(/mind, which is $HOME), where each keeps its own memory of the session, and the work (/work), which holds what
+(/mind, which is $HOME), where each stores its own memory of the session, and the work (/work), which holds what
 the session is working on. Read what you need from them before you answer.
 
-Who worked on the session, oldest first:
+Each turn before this one, oldest first: which harness ran it, on which model line, and where that harness stores
+its mind.
 
-1. shell, as default/shell/none/none: resp_01A…, resp_01B…
-   Its memory: /mind/.harnessgateway/shell/commands.jsonl: one JSON line for each command it ran.
-2. my-agent, as dev/my-agent/deepseek/deepseek-flash: resp_01C…
-   Its memory: it left no note of where; look in /mind.
-3. shell, as default/shell/none/none: resp_01D…
-   This is the harness you are: its memory is your own.
+Turn 1. resp_01A…: shell, on default/shell/none/none
+   Stores its mind in: /mind/.harnessgateway/shell/commands.jsonl: one JSON line for each command it ran.
+Turn 2. resp_01B…: my-agent, on dev/my-agent/deepseek/deepseek-flash
+   Stores its mind in: it left no note of where; look in /mind.
+Turn 3. resp_01C…: shell, on default/shell/none/none
+   This is the harness you are: its mind is your own.
 ```
 
 The rule for a package is one line: when `handover.txt` is not empty, give its text to the harness with the
-request. A harness that returns to a session after another worked on it is handed over to as well, and sees its own
-earlier stints in the history.
+request. It is written whichever harness ran the turn before: there is no rule about when a harness changed, and
+a harness that returns to a session sees its own earlier turns beside the others'.
 
 The words are in one function (`domain/handover.py`), so they are the same for every harness.
 
@@ -296,7 +313,7 @@ The contract is what a package author reads, and it is kept in the package that 
 (`packages/harness-package-builder/`): its `AGENTS.md` says how the platform runs a package, `contract/` holds the
 Responses API as three schemas (a request, a response, and the stream's events), `example/` is a whole package, and
 `requests/` is a session of the requests a developer sends. Building a package is the one thing done from it, so no
-other sandbox is given it. This section is what the platform must do to keep it. The contract's version is **3**,
+other sandbox is given it. This section is what the platform must do to keep it. The contract's version is **4**,
 reported by `GET /v1/platform`.
 
 ### 7.1 A package
@@ -325,7 +342,7 @@ Files in `/turn`:
 |---|---|
 | `request.json` | The request as it was sent, with a placeholder in place of each credential |
 | `previous.json` | The response `previous_response_id` names, as the API returns it; `null` when there is none or it was deleted |
-| `handover.txt` | The handover history (section 6.2); empty when the turn is not a handover |
+| `handover.txt` | The session's handover log (section 6.2); empty for a session's first turn |
 | `files/<file id>/<filename>` | Each uploaded file the input names |
 | `startup.sh` | The environment's startup script, when it has one |
 
@@ -461,14 +478,15 @@ connection (`egress.connection`, section 15.4). What cannot be reported is kept 
 connections; past that the oldest are dropped, their bytes still counted, and the proxy's log says so.
 `GET /internal/authority` gives the proxy the authority's certificate and key.
 
-**No secret enters a sandbox.** A provider's key, an environment's secrets, and a request's MCP credentials are
-placeholders (`hgs_…`) there. Secrets are sealed at rest with AES-256-GCM under `HG_SECRET_KEY`, each bound to the
+**No secret enters a sandbox.** A provider's key, an environment's secrets, and a request's own credentials (an MCP
+tool's, and a container's secrets for a domain) are placeholders (`hgs_…`) there. Secrets are sealed at rest with AES-256-GCM under `HG_SECRET_KEY`, each bound to the
 place it belongs, and opened only into a grant for a sandbox that is about to run.
 
 ## 10. The three definitions
 
 One table, one shape (a name, a definition, and secrets sealed beside it), one set of verbs:
-`GET /v1/{kind}`, `GET`, `PUT`, and `DELETE /v1/{kind}/{name}`. `PUT` makes or replaces. Each is validated in full
+`GET /v1/{kind}`, `GET`, `PUT`, and `DELETE /v1/{kind}/{name}`, asked for as `{kind}.read`, `{kind}.write`, and
+`{kind}.delete`. `PUT` makes or replaces. Each is validated in full
 when written, strictly, with unknown fields refused. A secret is write-only: not sent keeps its value, `null`
 removes it, and the API shows only which secrets have a value.
 
@@ -476,7 +494,7 @@ removes it, and the API shows only which secrets have a value.
 |---|---|
 | `providers` | `apis`: a map from `anthropic`, `openai-responses`, `openai-chat`, or `gemini` to a base URL, at least one. Secret: `key` |
 | `environments` | `image`; `harnesses` (names); `cpus` (0.25 to 64, default 2); `memory_mb` (256 to 262,144, default 4,096); `pids` (64 to 65,536, default 512); `tmp_mb` (default 1,024); `disk_mb` (default 10,240); `timeout_s` (1 to 86,400, default 1,800); `network` (`mode`: `closed`, `limited`, or `open`; `allow`; `deny`; `package_managers`); `variables`; `secrets` (each: `hosts`, optional `header` and `prefix`, and its `value`); `scripts.startup` |
-| `harnesses` | `PUT` takes the package archive as the body, or `{"session", "path"}` to take it from a folder of a session's saved work. `GET /v1/harnesses/{name}/package` returns the archive, to whoever may change harnesses (`harnesses.write`): reading which harnesses there are takes nothing of how one is built |
+| `harnesses` | `PUT` takes the package archive as the body, or `{"session", "path"}` to take it from a folder of a session's saved work. `GET /v1/harnesses/{name}/package` returns the archive, to whoever may read packages (`packages.read`): reading which harnesses there are takes nothing of how one is built |
 
 Deleting a harness takes it off every environment that carries it.
 
@@ -493,8 +511,8 @@ it builds to. The environment is what an organization starts with: given once, a
 | Routes | What |
 |---|---|
 | `POST` `GET /v1/files`, `GET` `DELETE /v1/files/{id}`, `GET /v1/files/{id}/content` | OpenAI's Files API: what `input_file` and `input_image` name. A file is its uploader's (section 11.2) |
-| `GET /v1/containers/{id}`, `…/files`, `…/files/{file}`, `…/files/{file}/content` | OpenAI's Containers API, read-only: a session's work as its latest snapshot holds it. A container's id is its session's id under the prefix `cntr_`; a file's id is made from its path |
-| `POST /v1/containers/{id}/view` | A link a browser opens by itself for an hour: a token naming one session, signed with a key of the installation's own (made once, kept sealed in the `platform` table). Files are served through it sandboxed (a `Content-Security-Policy` with `sandbox`), with byte ranges |
+| `GET /v1/containers`, `GET` `DELETE /v1/containers/{id}`, `GET …/files`, `…/files/{file}`, `…/files/{file}/content` | OpenAI's Containers API: a session's work as its latest snapshot holds it. The list is every session the caller may read (section 5.5), most recently active first. A container's id is its session's id under the prefix `cntr_`; a file's id is made from its path. Deleting a container deletes its session (`containers.delete`, and section 5.4). The API's routes that make a container, or change its files, are answered with why they are not served (section 11.3) |
+| `POST /v1/sessions/{id}/view` | A link a browser opens by itself for an hour (`{"object": "session.view", "url", "expires_at"}`): a token naming one session, signed with a key of the installation's own (made once, kept sealed in the `platform` table). Files are served through it sandboxed (a `Content-Security-Policy` with `sandbox`), with byte ranges, at `GET /view/{token}/{path}`. Making one changes nothing and opens what the caller may already read, so it is asked for as `sessions.read`, though it is a `POST` |
 | `GET /v1/sessions`, `GET` `DELETE /v1/sessions/{id}`, `GET /v1/sessions/{id}/turns` | Every session the caller may read (section 5.5), each with its `owner`, as the requests and responses it is made of, with each turn's log, what its sandbox used (`used`: `seconds` it ran, `cpus` and `memory_mb` it was allowed, `cpu_seconds` and `memory_byte_seconds` it measured; `null` for a turn whose sandbox never started), and the API key it was sent with (`key`: its id; `null` when its caller came with none) |
 | `GET /v1/usage?start=&end=` | Processor time, memory, network bytes, and storage, for the lifetime or a range of days |
 | `POST` `GET /v1/keys`, `DELETE /v1/keys/{id}` | API keys (section 11.1): shown once, kept as a hash |
@@ -512,34 +530,40 @@ A key acts as someone, and never does more than they may.
 - **Who.** The core has one person: the installation's owner (`owner`). A key acts as whoever made it, so in the
   core every key is the owner's, and so is one made on the host (`harnessgateway init`). An edition with people
   makes that a person, or an application's account: a key's `subject` is the subject of the caller who made it.
+- **Actions.** Every route names what it does as `noun.verb`, where the verb is `read`, `write`, or `delete`: a
+  `GET` reads, a `DELETE` deletes, and anything else writes, unless the route says why not (a view link, section
+  11). Doing it to what is someone else's is the same action with the scope `:all` (`sessions.read:all`).
+- **Patterns.** A pattern is an action in which the noun or the verb may be `*` (`responses.*`, `*.read`,
+  `sessions.*:all`). A pattern without `:all` never matches an action with it, and one with `:all` matches both:
+  `*.*` is everything of one's own, and `*.*:all` is everything. There is no pattern that denies.
 - **Limits.** `POST /v1/keys` takes `name`, and optionally `expires_at` (a time, from which the key is refused as
-  an unknown one is) and `scopes`: patterns `noun.verb` in which either part may be `*` (`responses.*`, `*.read`),
-  over the actions routes name (section 15.2). A key with scopes does only what one of them matches, of what its
-  subject may do: that is checked on every request, before any extension is asked. Asking what the caller may do
+  an unknown one is) and `scopes`: patterns, over the actions this installation's routes name (section 15.2).
+  Each must match at least one of them: a scope that could never allow anything (a misspelt noun) is refused,
+  naming it. A key with scopes does only what one of them matches, of what its subject may do: that is checked on
+  every request, before any extension is asked. Asking what the caller may do
   (`me.read`) is never limited. A key that is limited, by scopes or by a time, makes no key: one it made could
   reach further, or last longer, than itself.
-- **Whose.** A caller lists and revokes their own keys. Anyone else's are asked about at `authorize` as
-  `keys.read_all` and `keys.write_all`, as another's sessions are (section 5.5). The core alone allows it, and
+- **Whose.** A caller lists and revokes their own keys (`keys.read`, `keys.delete`). Anyone else's are asked about
+  at `authorize` as `keys.read:all` and `keys.delete:all`, as another's sessions are (section 5.5). The core alone allows it, and
   has nobody else.
 - **Accountable.** A key says who made it (`created_by`: the subject of whoever did; `host` for one made on the
   host) and how the key itself ends (`hint`: its last four characters), so someone who finds a key in a log or a
   file knows which to revoke. A turn says which key sent it (section 11), and a change which key made it (section
   15.3).
 - The key itself is shown once, when it is made; only its hash is kept. A key object is `id`, `name`, `subject`,
-  `created_by`, `hint`, `scopes`, `created_at`, `expires_at`, `last_used_at`, and `revoked_at`. `created_by` and
-  `hint` are `null` for a key made before they were kept.
+  `created_by`, `hint`, `scopes`, `created_at`, `expires_at`, `last_used_at`, and `revoked_at`.
 
 `GET /v1/permissions` (`me.read`) answers what the caller may do: `subject`, `key` (the id of the key they came
 with, when they came with one), and `allows`: every action of every route this installation has, an extension's
-included, that this caller would not be refused. It is what a client draws itself from: the console lists only the
-pages whose action is there.
+included, that this caller would not be refused. It is what a client draws itself from: the console lists a page,
+and offers what is on it, by the actions that are there (section 12).
 
 ### 11.2 Whose an uploaded file is
 
 A file is its uploader's, as a session is whoever started it's (section 5.5) and a key acts as whoever made it:
 **what a caller makes is theirs.** Its uploader lists it, reads it, names it in a request's input, and deletes it.
 Anyone else who does is reaching everyone's, and `authorize` is asked about that as well as about the route:
-`files.read_all` to read one or to name one in a request, `files.write_all` to delete one. `GET /v1/files` lists
+`files.read:all` to read one or to name one in a request, `files.delete:all` to delete one. `GET /v1/files` lists
 every file of the organization for a caller who may read all of them, and the caller's own for one who may not.
 
 The core has one person, so with the core alone every file is the owner's, whichever key uploaded it. An edition
@@ -547,13 +571,33 @@ with people keeps a file private to whoever uploaded it, unless their role says 
 OpenAI's own, and is given no field for its owner: whose it is decides who is answered, and the audit of an
 edition says who uploaded it.
 
+### 11.3 OpenAI's APIs, and only OpenAI's routes under their paths
+
+Three of OpenAI's APIs are served: Responses, Files, and Containers. Under their paths (`/v1/responses`,
+`/v1/files`, `/v1/containers`) there are exactly the routes the pinned SDK has for them, and nothing of the
+platform's own: a test reads the SDK's source for its routes and compares.
+
+A route of those APIs that is not served is still answered, to an authenticated caller, as a refusal that says why
+and what to do instead (`400`, `invalid_request_error`), where a missing route would say only that nothing is
+there:
+
+| Route | Why |
+|---|---|
+| `POST /v1/responses/input_tokens` | A harness counts its own tokens, and a response's `usage` reports them |
+| `POST /v1/responses/compact` | A harness keeps its own memory of a session, and compacts it itself |
+| `POST /v1/containers`, `POST /v1/containers/{id}/files`, `DELETE /v1/containers/{id}/files/{file}` | A container is a session's work, made by a response and written by its turns. A file is given to an agent by uploading it and naming it in a request's input |
+
 ## 12. The console
 
 Plain JavaScript modules in `console/`, served as they are at `/console` (`HG_CONSOLE=off` serves the API without
 it). It is a client of the public API, with the key someone signs in with: it has no route of its own. Pages: chat,
 providers, environments, harnesses, sessions, usage, and API keys. The sidebar lists the pages the person signed in
-may use (`GET /v1/permissions`, section 11.1): a page is listed when its action is allowed, which for the three
-definitions is writing them, since those pages are where they are built. The chat is an application built on the Responses API
+may use (`GET /v1/permissions`, section 11.1): **a page is listed for whoever may read what it shows, and what
+changes something is offered on it to whoever may do that**: writing for what makes or saves, deleting for what
+removes. So someone who may only read providers sees which there are, with no way offered to add, edit, or delete
+one; an environment or a harness they may not write opens marked "Read only", with nothing to save it; and a
+harness's package opens for whoever may read packages. A key's limits are picked from the actions the person may
+do (`components/scopes.js`), never typed. The chat is listed for whoever may send a request. The chat is an application built on the Responses API
 alone: streamed replies with thinking and steps, files given with a message, a message that interrupts a running
 turn, rewind and branch (the API's fork), and a panel that previews what the agent made through a view link.
 
@@ -588,7 +632,7 @@ manifests, package archives, and uploaded files. Every row of an organization ca
 begins with it, and every transaction on an organization's rows sets `hg.org_id`.
 
 The schema is numbered files, applied in order, all or nothing, under an advisory lock so one process changes it at
-a time. A released file is never edited: a change is a new file. Each applied file is recorded with its **owner**
+a time. 2.0.0 has one, `0001_core.sql`. A released file is never edited: a change is a new file. Each applied file is recorded with its **owner**
 (`core`, or the name of the extension whose folder it is in), so two layers may each have a `0001_…` file. Before
 applying anything the platform checks the record against the files it has: when the record names a file of a loaded
 owner that this version does not have, the database was changed by a newer version, and the process refuses to
@@ -642,7 +686,7 @@ edition's image sets both to its own. Nothing outside an image has to name its e
 The image is the whole distribution. A host needs Docker with Compose v2, and nothing from the repository:
 
 ```sh
-image=ghcr.io/harnessgateway/harnessgateway:1.2.0
+image=ghcr.io/harnessgateway/harnessgateway:2.0.0
 docker run --rm "$image" harnessgateway compose > compose.yaml    # how it is started, for this version
 docker run --rm "$image" harnessgateway secrets > .env            # once: the installation's secrets. Keep it
 docker compose up --detach --wait                                  # the database, the platform, the egress proxy
@@ -663,7 +707,7 @@ the image from the checkout (`harnessgateway:dev`) and is used with the same `.e
 
 ### 14.3 Updating
 
-An installation is updated in place, from any 1.x to any later 1.x, with its data:
+An installation is updated in place, from any 2.x to any later 2.x, with its data:
 
 ```sh
 docker run --rm "$new" harnessgateway compose > compose.yaml && docker compose up --detach --wait
@@ -732,13 +776,18 @@ core's; none changes a layer below it.
 | `routes(api)` | None | All added after the core's. `api.route(path, method, action, handler)` makes one that is authenticated and authorized as the core's own are. A path and method that already has a route is refused at start |
 | `console()` | None | Each extension's folder, under `/console/x/<name>/` (section 15.5) |
 
-Every route names what it does as `noun.read` or `noun.write` (`responses.write`, `providers.read`, `keys.write`,
-…): that string is what `authorize` is asked about. Reaching a session that is not the caller's own asks a second one,
-`sessions.read_all` or `sessions.write_all` (section 5.5); another's key, `keys.read_all` or `keys.write_all`
-(section 11.1); and another's uploaded file, `files.read_all` or `files.write_all` (section 11.2). `who` is a `Principal`: the organization whose data the request may touch, a `subject` (who is
+Every route names what it does as `noun.read`, `noun.write`, or `noun.delete` (`responses.write`,
+`providers.read`, `keys.delete`, …; section 11.1): that string is what `authorize` is asked about, and a route that
+names anything else stops the start. Reaching a session that is not the caller's own asks a second one, the action
+with `:all` (`sessions.read:all`, `sessions.write:all`, `sessions.delete:all`; section 5.5); another's key,
+`keys.read:all` or `keys.delete:all` (section 11.1); and another's uploaded file, `files.read:all` or
+`files.delete:all` (section 11.2). Running a turn asks to read what its line names, and continuing a session asks
+`sessions.write` (section 4.1). `api.actions` is every action there is, which `GET /v1/permissions` answers from
+and `permission.known` checks a pattern against; `api.refuses(path, method, why)` makes a route that says why it
+is not served. `who` is a `Principal`: the organization whose data the request may touch, a `subject` (who is
 calling: `owner` in the core, or whoever an extension names), and, when they came with an API key, that `key` and
-its `scopes`. The rule of a pattern (`permission.allows`, `permission.within`) is the core's, and an edition's
-roles are made of the same patterns.
+its `scopes`. The rule of a pattern (`permission.allows`, `permission.within`, `permission.known`) is the core's,
+and an edition's roles are made of the same patterns.
 
 ### 15.3 Changes: a change and its record commit together
 
@@ -839,7 +888,7 @@ src/harnessgateway/
     line.py       the model line                       request.py    what a request must be; its credentials and files
     resolve.py    a line and its definitions           response.py   the response object and the response-level events
     events.py     what `run` prints, into events       outcome.py    how a turn ended
-    handover.py   stints, and the handover's words     snapshot.py   manifests and entries
+    handover.py   the handover log's words             snapshot.py   manifests and entries
     sandbox.py    plans, variables, and policies       contract.py   the sandbox's fixed facts, and the contract's version
     resources.py  the three definitions                package.py    a package archive, read and written
     egress.py     host entries and the decision        sealing.py    secrets at rest
@@ -906,52 +955,47 @@ What must hold, and which test holds it:
 |---|---|
 | A request the SDK would not send is refused, naming the field | `unit/test_request.py` |
 | Every printed line becomes valid events and a valid response | `unit/test_events.py` |
-| A handover's words name every stint and each harness's memory | `unit/test_handover.py` |
+| The handover log has an entry for each turn before this one, with where its harness stores its mind, and is written every turn after the first | `unit/test_handover.py`, `integration/test_turns.py`, `e2e/turns.py` |
 | A turn restores, runs, saves, and concludes; fork and rewind return to a response's state | `integration/test_turns.py` |
 | `store: false` leaves no response, no snapshot, no session, and no record of a change | `integration/test_turns.py` |
 | A session is reached by its owner, and by anyone else only when reaching everyone's is allowed; the list shows a caller what they may read; each person's chats are their own | `integration/test_sessions.py`, `e2e/turns.py`, `e2e/console.cjs` |
 | An uploaded file is reached by its uploader, and by anyone else only when reaching everyone's is allowed: to read it, to name it in a request, or to delete it | `integration/test_files.py` |
-| A harness is told where the one before it keeps its memory | `integration/test_turns.py`, `e2e/turns.py` |
+| A turn runs only on an environment, a harness, and a provider its sender may read, and continues only a session they may change | `integration/test_keys.py`, `integration/test_sessions.py`, `e2e/turns.py` |
+| The three OpenAI APIs have exactly OpenAI's routes; one that is not served says why | `integration/test_api.py`, `e2e/turns.py` |
+| A page is listed for whoever may read what it shows, and offers what changes something only to whoever may | `e2e/console.cjs` |
 | The platform names no agent CLI, and no edition | `unit/test_agnostic.py` |
 | What ships keeps the contract, and what the harness package builder is told is what the platform has | `shipped/test_packages.py` |
-| A key acts as whoever made it, does only what its scopes match, is refused from its time, and makes no key once it is limited; a caller is told exactly what they may do | `unit/test_permission.py`, `integration/test_keys.py`, `e2e/turns.py`, `e2e/console.cjs` |
+| An action is a noun and one of three verbs; a pattern without `:all` allows nothing that is everyone's; a scope that matches no action is refused. A key acts as whoever made it, does only what its scopes match, is refused from its time, and makes no key once it is limited; a caller is told exactly what they may do | `unit/test_permission.py`, `integration/test_keys.py`, `e2e/turns.py`, `e2e/console.cjs` |
 | A key says who made it and how it ends; a turn says which key sent it; an extension told of a change knows which key made it, and never the key of a request before | `integration/test_keys.py`, `integration/test_changes.py`, `e2e/turns.py`, `e2e/console.cjs` |
-| A harness's package is taken only by whoever may change harnesses | `integration/test_extensions.py` |
+| A harness's package is taken only by whoever may read packages | `integration/test_extensions.py` |
 | Every seam works, alone and with a second extension after it; an extension that fails on an event fails nothing else | `integration/test_extensions.py`, `unit/test_extensions.py`, `e2e/chain.sh` |
 | A change and its record commit together: an extension that raises undoes the change; every change of section 15.3 is told, once, with who made it | `integration/test_changes.py` |
 | Two owners may each have a schema file of one name; a database newer than the code is refused | `integration/test_schema.py` |
 | An extension imports the core only through `harnessgateway.edition` | `unit/test_edition.py` |
-| No secret is in a sandbox, a response, an event, a change, or a log | `integration/test_proxy.py`, `integration/test_changes.py`, `e2e/turns.py` |
+| No secret is in a sandbox, a response, an event, a change, or a log; every secret a request can carry is hidden wherever the request holds it | `unit/test_request.py`, `integration/test_proxy.py`, `integration/test_changes.py`, `e2e/turns.py` |
 | An installation is made from the image alone, and is updated in place with its data | `e2e/install.sh`, `e2e/update.sh` |
 
-## 19. What 1.0.0 changes from 6.0.1
+## 19. What 2.0.0 changes from 1.2.0
 
-What the platform does for a caller is unchanged: the API's routes, the definitions, the package contract (3), the
-sandbox, sessions, handover, the console's pages. What changes is how the platform is distributed, and what an
-edition is given. An installation of 6.x is not upgraded: 1.0.0 is installed fresh, and is the first version that
-is upgraded in place.
+What a turn is, what a package is, the sandbox, the proxy, the three definitions, and the seams are unchanged. What
+changes is what a caller must be allowed, how that is said, and what a harness is told of a session. An
+installation of 1.x is not upgraded: 2.0.0 is installed fresh, and nothing is kept in the code for an earlier one.
 
-| | 6.0.1 | 1.0.0 |
+| | 1.2.0 | 2.0.0 |
 |---|---|---|
-| Installing | Clone the repository; `install.sh` builds the image on the host | The released image and four commands (section 14.2). `install.sh` is gone; `compose.yaml` is inside the image, names it, and builds nothing; `compose.dev.yaml` is for a checkout |
-| `HG_EXTENSIONS` | Set by the Compose file (to nothing, for the core) | Set by the image. The Compose file does not name it, and gives `serve` everything in `.env` |
-| The command line | `serve`, `proxy`, `init`, `schema` | And `compose`, `secrets` |
-| Schema files | Recorded by file name alone | Recorded with their owner; a database newer than the code is refused (section 13) |
-| Updating | Run the installer again; no promise | In place, with its data, from any 1.x to a later one (section 14.3) |
-| Several extensions | Loaded in order, but one extension's `edition.js` replaced another's, an extension that failed on an event stopped the rest from hearing, and two drivers of one name were taken silently | A chain: section 15.2 says what several mean for every seam |
-| What an extension imports | Any module of the core | `harnessgateway.edition`, and `harnessgateway.testing` for its tests |
-| How an extension gets the platform | As a side effect of `routes` | `start(platform)` |
-| Timed work of an extension | None | `housekeep(platform, elapsed_s)`, in the round the core takes |
-| Changes | Told after the change was committed, from the API's handlers, best effort (`on_event`); a first key, a cancelled or deleted response, and a file were not told | Told in the change's transaction, by the stores, with who made it (`on_change`, section 15.3) |
-| Events | `turn.finished`, without who sent it or the tokens | `turn.finished` with both, and `egress.connection` |
-| What a sandbox may reach | The environment's policy | And what `egress` narrows it to |
-| What a turn used | Added to the organization's day, and gone | Also kept on the turn (`used`), and shown with a session's turns |
-| The proxy's report | Bytes for each organization | Each connection: host, port, refusal, bytes |
-| View links | Signed with `HG_SECRET_KEY` itself | Signed with a key made once and kept sealed, so a key service can stand in for `HG_SECRET_KEY` |
-| The platform object | Its sealer and blob store were not kept on it | `platform.sealer`, `platform.blobs` |
-| `GET /v1/platform` | The core's facts | And the extensions loaded |
-| The console and editions | An edition's files were served in place of the console's | Served under `/console/x/<name>/`; pages and sign-ins are added, nothing is replaced; a credential may arrive as `#credential=` |
-| Tests against a running installation | `tests/live`, on an installation someone made | `tests/e2e`, on one the tests make from the image and remove |
+| A route's action | `noun.read` or `noun.write`; a `DELETE` was a write | `noun.read`, `noun.write`, or `noun.delete`, checked when the platform starts |
+| Someone else's | The verbs `read_all` and `write_all` | The scope `:all` on the same action; `*.*` is one's own, `*.*:all` everything |
+| Running a turn | `responses.write` | And reading the environment, the harness, and the provider its line names |
+| Continuing or forking a session | Whoever owned it, with `responses.write` | And `sessions.write`; deleting one is `sessions.delete` |
+| A key's scopes | Any well-formed pattern | Each matches an action this installation has |
+| A harness's package | `harnesses.write` | `packages.read` |
+| `handover.txt` | Written when the harness changed; turns grouped into stints | The handover log, every turn after the first; an entry for each turn. Contract 4 |
+| OpenAI's Containers API | Four routes, read-only | And the list, and deleting a container with its session |
+| Routes of OpenAI's APIs that are not served | `404` | A refusal that says why (section 11.3) |
+| The view link | `POST /v1/containers/{id}/view` | `POST /v1/sessions/{id}/view` |
+| A request's secrets | An MCP tool's credentials were hidden | And a container's secrets for a domain, and an MCP tool inside an input item |
+| The console | A page listed by one action; every control offered | A page listed by reading; controls by writing and deleting; a key's limits picked |
+| The schema | Three files | One |
 
 ## 20. Decided, and still open
 
@@ -968,8 +1012,8 @@ Decided here, and the founder's to overrule:
 - The first API key is printed by a command someone runs, never into a log.
 - 1.0.0 is installed fresh. Nothing is kept in the code for an installation of 6.x.
 - The core is for one person. Every key acts as its owner, so chats and sessions are theirs whichever key they
-  came with; what the core gives an edition is who a key acts as, the questions about anyone else's sessions and
-  keys (`sessions.read_all`, `sessions.write_all`, `keys.read_all`, `keys.write_all`), and each session's owner.
+  came with; what the core gives an edition is who a key acts as, the questions about anyone else's sessions,
+  keys, and files (the action with `:all`), and each session's owner.
 - A key's own limits (its scopes, its time) are the core's, since the key and the actions are: an edition adds who
   people are and what their roles allow, and a request must pass both.
 - A limited key makes no key. The other choice, to let it make keys no wider and no longer-lived than itself,
@@ -979,15 +1023,33 @@ Decided here, and the founder's to overrule:
 - Which key made a change is asked for (`calling()`), not handed over with every change: a change is made in
   three layers and dozens of places, and the key is one request's, known where the request is authenticated. The
   other choice, a key on every `Change`, is a parameter through every store for the one extension that records it.
-- A harness's package is asked for as changing harnesses is. A role that only names harnesses in requests reads
-  which there are, and nothing of how one is built.
+- A harness's package is its own thing to read (`packages.read`). A role that only names harnesses in requests
+  reads which there are, and nothing of how one is built.
+- Three verbs, and a scope for everyone's. A scope cannot yet name one definition (`environments.read:prod`):
+  a key that may read environments may run a turn on any of them. Naming one is the next step, and the founder's
+  to ask for.
+- Running a turn asks to read what its line names. The other choice, that `responses.write` is enough, lets a key
+  meant for one environment spend any provider's key and reach any environment's network and secrets.
+- OpenAI's Containers API is served for what a session's work is: listed, read, and deleted with its session.
+  Making a container, and writing a file into one, are refused by name. Allowing them means a session that
+  changes between turns, and one that nobody's turn started.
+- A view link is not OpenAI's, so it is not under OpenAI's path.
+- The handover log is in the turn's inputs (`/turn/handover.txt`), and not in the mind: a driver has no way to
+  write one file into a session's folder, and the log is rebuilt from the turn records before every turn, so
+  nothing is lost by not saving it.
+- The console lists a page for whoever may read what it shows. So someone who only uses what is built sees the
+  three definitions, read-only.
+- OpenAI's Webhooks and Conversations APIs are not served. Webhooks need the platform to call an address a caller
+  gives, which needs the guard an edition has for that. `conversation` stays refused, as above.
 - The console's chats are kept under who is signed in. Chats a browser kept before 1.1.0, under no one, are not
   shown: there is no telling whose they were.
 
 Open:
 
-- A pointer-only handover costs the new harness steps to read up, every time the harness changes. A caller who
-  wants a change to cost nothing keeps the conversation itself and sends it in `input`.
+- A pointer-only handover costs a harness steps to read up, when it takes a session over. A caller who wants a
+  change to cost nothing keeps the conversation itself and sends it in `input`.
+- The handover log grows by an entry a turn, and a package gives all of it to its harness every turn. A session
+  of thousands of turns will want it shortened; how is the founder's to decide, since it is prompt content.
 - A harness's own record is in a format the platform does not control, and the reading harness has to cope with
   it.
 - The queue is oldest first across every organization. With many organizations one can make the others wait; the

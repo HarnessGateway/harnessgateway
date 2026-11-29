@@ -27,7 +27,7 @@
 - **What an extension imports is `harnessgateway.edition`.** Moving or renaming anything it names is a change every
   edition must follow: say so in the changelog.
 - **No secret** in any file, log, test, commit or error message.
-- **Installations are updated in place.** From any 1.x to a later one, with their data, by the two commands of an
+- **Installations are updated in place.** From any 2.x to a later one, with their data, by the two commands of an
   update. A version that asks more of whoever runs the platform is a new major version, and its changelog entry
   says what. There is no dead code: change the thing and everything that used it.
 - **The schema** is the numbered files in `store/schema/`. A released file is never edited: a change is a new file.
