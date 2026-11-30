@@ -29,6 +29,9 @@ its line names, and whoever sends it must be allowed each of them. **2.0.0 is in
   `DELETE /v1/containers/{id}` deletes the session. The routes of OpenAI's APIs that are not served
   (`POST /v1/containers`, a container's file made or deleted, `POST /v1/responses/input_tokens`,
   `POST /v1/responses/compact`) answer with why, where they answered 404.
+- **A session's work is listed with hidden files last.** An agent CLI's test install or cache under a hidden
+  folder can be thousands of files; a client that lists the first pages now sees what the agent made. Before, a
+  package an agent wrote could be past the console's listing, and the chat did not offer it.
 - **The view link is the platform's own**, at `POST /v1/sessions/{id}/view`, where it was under OpenAI's
   Containers path. A test holds the three OpenAI APIs to exactly the routes the pinned SDK has.
 - **A harness's package is read as `packages.read`**, where it asked for `harnesses.write`.

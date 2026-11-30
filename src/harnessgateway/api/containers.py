@@ -25,9 +25,15 @@ _MADE_BY_TURNS = ("is not supported: a container is a session's work, made by a 
                   "Give an agent a file by uploading it (POST /v1/files) and naming it in a request's input")
 
 
+def _hidden(path: str) -> bool:
+    """Whether a path is in a hidden folder, or is a hidden file: where tools keep their caches and their installs."""
+    return any(part.startswith(".") for part in path.split("/"))
+
+
 class Work:
-    """A session's work, as its latest saved turn left it: its files by path. A snapshot never changes and a
-    client asks for many files of one, so the last few that were read are kept."""
+    """A session's work, as its latest saved turn left it: its files by path, with what is hidden last. A tool's
+    cache may be ten thousand files, and what an agent made must not be listed after it. A snapshot never changes
+    and a client asks for many files of one, so the last few that were read are kept."""
 
     def __init__(self, platform: Platform) -> None:
         self._platform = platform
@@ -38,7 +44,8 @@ class Work:
         if saved is None:
             return {}
         if saved not in self._read:
-            self._read[saved] = (await self._platform.snapshots.manifest(org_id, saved)).files(_WORK)
+            found = (await self._platform.snapshots.manifest(org_id, saved)).files(_WORK)
+            self._read[saved] = dict(sorted(found.items(), key=lambda held: (_hidden(held[0]), held[0])))
             while len(self._read) > _KEPT:
                 self._read.popitem(last=False)
         self._read.move_to_end(saved)

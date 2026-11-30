@@ -91,6 +91,14 @@ async def test_responses_files_and_containers_as_the_openai_api_has_them(http: h
     assert [file["path"] for file in listed] == ["/work/made.txt"]
     assert (await http.get(f"/v1/containers/{container}/files/{listed[0]['id']}/content")).content == b"by the agent"
     assert (await http.get("/v1/containers/cntr_nothing/files")).status_code == 404
+    # What an agent made is listed before what a tool hid: a cache of ten thousand files must not bury the work.
+    platform.driver.writes = {".cache/tool/a.bin": b"x", ".scratch.txt": b"x", "made.txt": b"by the agent", "site/.hidden/b": b"x", "site/index.html": b"<p>"}
+    hidden = (await http.post("/v1/responses", json={"model": LINE, "input": "more", "previous_response_id": done["id"]})).json()
+    paths = [file["path"] for file in (await http.get(f"/v1/containers/{container}/files")).json()["data"]]
+    assert paths == ["/work/made.txt", "/work/site/index.html", "/work/.cache/tool/a.bin", "/work/.scratch.txt", "/work/site/.hidden/b"]
+    first = (await http.get(f"/v1/containers/{container}/files?limit=2")).json()
+    assert first["has_more"] and [file["path"] for file in (await http.get(f"/v1/containers/{container}/files?limit=2&after={first['last_id']}")).json()["data"]] == paths[2:4]
+    done, platform.driver.writes = hidden, {}
     held = (await http.get("/v1/containers")).json()                              # every session's work, as that API lists containers
     assert [(each["id"], each["object"], each["name"]) for each in held["data"]] == [(container, "container", done["metadata"]["hg_session"])]
     assert (held["first_id"], held["has_more"]) == (container, False) and (await http.get(f"/v1/containers?after={container}")).json()["data"] == []
