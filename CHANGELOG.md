@@ -7,6 +7,8 @@ two commands of an update is a new major version, and says what.
 
 - A test of view links no longer fails one run in 256: it changed a link by giving its signature the last two
   characters `0a`, which left the link as it was whenever the signature already ended so.
+- Two narrated videos, recorded on this version with a real provider: `docs/walkthrough.mp4`, what the platform
+  is, in a few minutes, and `docs/onboarding.mp4`, how it works, for whoever will work on it.
 
 ## 2.0.0
 
