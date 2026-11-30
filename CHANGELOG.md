@@ -46,6 +46,8 @@ its line names, and whoever sends it must be allowed each of them. **2.0.0 is in
   take the action, and ask for it with `:all`; `permission.known`, `permission.everyones`, and
   `permission.is_action` are new; `api.refuses(path, method, why)` makes a route that says why it is not served.
   A route whose action is not `noun.read`, `noun.write`, or `noun.delete` stops the start.
+- The walkthrough, `docs/walkthrough.mp4`, is recorded again on this version, on a real provider: the harness
+  package builder builds packages for two agent CLIs, and those do real work in one session. It is narrated.
 
 ## 1.2.0
 
