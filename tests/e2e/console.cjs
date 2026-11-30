@@ -324,6 +324,10 @@ const api = async (method, path, body) => {
     await page.waitForSelector(".side .codeview:has-text('<h1 id=t>built</h1>')");
     expect((await page.locator(".tiles").last().locator(".tile b").allTextContents()).join().startsWith("index.html,notes.md,data.csv"), "the turn's files are not shown best first");
     await shot("09-chat-preview");
+    expect(await page.evaluate(() => {                                    // with the panel open the head is narrow: the session's id gives way
+      const fields = [...document.querySelectorAll(".line-bar select, .line-bar input")].filter(field => field.offsetParent);
+      return fields.every(field => { const box = field.getBoundingClientRect(); return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === field; });
+    }), "with the files panel open, something covers a field of the model line");
   });
   await check("a document's links open the session's files, and a table is drawn", async () => {
     await page.locator(".tiles").last().locator(".tile:has-text('notes.md')").click();
