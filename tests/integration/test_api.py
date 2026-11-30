@@ -214,7 +214,8 @@ async def test_a_link_opens_a_sessions_files_to_a_browser_sandboxed_and_for_a_ti
     assert (await http.get(link["url"] + "data.bin", headers={**nobody, "Range": "bytes=99999999-"})).status_code == 416
     empty = await http.get(link["url"] + "empty.txt", headers=nobody)
     assert empty.status_code == 200 and empty.content == b""
-    for wrong in (link["url"] + "nope.txt", link["url"] + "../mind/x", "/view/not-a-token/site/index.html", link["url"][:-3] + "0a/site/index.html"):
+    changed = link["url"][:-2] + ("1" if link["url"][-2] == "0" else "0") + "/"                    # its signature's last digit, and no other
+    for wrong in (link["url"] + "nope.txt", link["url"] + "../mind/x", "/view/not-a-token/site/index.html", changed + "site/index.html"):
         assert (await http.get(wrong, headers=nobody)).status_code == 404, wrong
     monkeypatch.setattr(time, "time", lambda: link["expires_at"] + 1)                                     # past its time
     assert (await http.get(link["url"] + "site/index.html", headers=nobody)).status_code == 404

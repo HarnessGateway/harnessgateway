@@ -3,6 +3,13 @@
 What changed in each version, for someone who runs the platform. A version that asks anything of them beyond the
 two commands of an update is a new major version, and says what.
 
+## 2.0.1
+
+- A test of view links no longer fails one run in 256: it changed a link by giving its signature the last two
+  characters `0a`, which left the link as it was whenever the signature already ended so.
+- Two narrated videos, recorded on this version with a real provider: `docs/walkthrough.mp4`, what the platform
+  is, in a few minutes, and `docs/onboarding.mp4`, how it works, for whoever will work on it.
+
 ## 2.0.0
 
 The session is the boundary: a turn runs in a session, on the environment, the harness, the provider, and the model
