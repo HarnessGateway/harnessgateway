@@ -110,6 +110,14 @@ check("continuing from an earlier turn forks a new session from its snapshot", c
       and c["metadata"]["hg_session"] != session and "hello" in said(c))
 check("a session's work is read as an OpenAI container", content(b, "/work/hello.txt") == b"hello\n"
       and "/work/fork.txt" not in files_of(b)[1] and content(c, "/work/fork.txt") == b"fork\n", sorted(files_of(b)[1]))
+held, unmade = call("GET", "/v1/containers?limit=100")[1], call("POST", "/v1/containers", {"name": "mine"})
+check("every session's work is listed as that API lists containers, and the routes of it that are not served say why",
+      {files_of(b)[0], files_of(c)[0]} <= {each["id"] for each in held["data"]} and unmade[0] == 400
+      and unmade[1]["error"]["message"].startswith("making a container is not supported"), unmade)
+link = call("POST", f"/v1/sessions/{b['metadata']['hg_session']}/view")[1]
+check("a link to a session's work is the platform's own, under a path of its own",
+      link["url"].startswith("/view/") and call("GET", link["url"] + "hello.txt", raw=True)[1] == b"hello\n"
+      and call("POST", f"/v1/containers/{files_of(b)[0]}/view", raw=True)[0] == 404, link)
 kept = turns_of(b)
 check("a session is the requests and responses it is made of", [each["response"]["id"] for each in kept] == [a["id"], b["id"]]
       and kept[1]["request"]["previous_response_id"] == a["id"] and kept[1]["response"]["output"] == b["output"])
@@ -182,14 +190,16 @@ check("a request a harness cannot honour fails, naming the field: nothing is ign
 r = turn("live/shell/none/none", "echo the code is HERON > /dev/null; echo noted")
 taken = turn("live/live-other/none/none", "cat $HG_TURN/handover.txt; echo ----; cat /mind/.harnessgateway/shell/commands.jsonl", previous_response_id=r["id"])
 told, _, read = said(taken).partition("----")
-check("a harness that takes a session over is told who worked on it and where their memory is, and nothing that was said",
-      told.startswith("Handover. ") and f"1. shell, as live/shell/none/none: {r['id']}\n" in told
-      and "Its memory: /mind/.harnessgateway/shell/commands.jsonl: one JSON line" in told and "HERON" not in told, repr(told[-200:]))
+check("a harness that takes a session over is told who ran each turn and where they store their mind, and nothing that was said",
+      told.startswith("Handover log for this session. ") and f"Turn 1. {r['id']}: shell, on live/shell/none/none\n" in told
+      and "Stores its mind in: /mind/.harnessgateway/shell/commands.jsonl: one JSON line" in told and "HERON" not in told, repr(told[-200:]))
 check("and what was said is there for it to read, in the mind the two share", "the code is HERON" in read, repr(read[:120]))
-same = turn("live/live-other/none/none", "wc -c < $HG_TURN/handover.txt", previous_response_id=taken["id"])
-back = turn("live/shell/none/none", "tail -2 $HG_TURN/handover.txt", previous_response_id=same["id"])
-check("there is no handover when the turn before was the harness's own, and one when a harness returns to a session",
-      said(same).strip() == "0" and f"2. live-other, as live/live-other/none/none: {taken['id']}, {same['id']}" in said(back), repr(said(back)))
+same = turn("live/live-other/none/none", "tail -2 $HG_TURN/handover.txt", previous_response_id=taken["id"])
+back = turn("live/shell/none/none", "tail -6 $HG_TURN/handover.txt", previous_response_id=same["id"])
+check("the log is there every turn, with an entry for each turn before it: a harness sees its own turns, and the others'",
+      f"Turn 2. {taken['id']}: live-other, on live/live-other/none/none\n   This is the harness you are" in said(same)
+      and f"Turn 1. {r['id']}: shell, on live/shell/none/none\n   This is the harness you are" in said(back)
+      and f"Turn 3. {same['id']}: live-other, on live/live-other/none/none\n   Stores its mind in: " in said(back), repr(said(back)))
 status, items = call("GET", f"/v1/responses/{a['id']}/input_items")
 check("a response's input is listed, and a response can be deleted", status == 200 and items["data"][0]["content"][0]["type"] == "input_text"
       and call("DELETE", f"/v1/responses/{n['id']}")[1].get("deleted") and call("GET", f"/v1/responses/{n['id']}")[0] == 404)
@@ -199,7 +209,15 @@ asked = urllib.request.Request(URL + f"/v1/sessions/{session}", headers={"Author
 with urllib.request.urlopen(asked, timeout=60) as answer:
     caller, owned = answer.headers.get("hg-subject"), json.loads(answer.read())
 check("a session names who started it, and every answer names its caller: with the core alone, the owner", caller == "owner" and owned["owner"] == caller, (caller, owned.get("owner")))
-status, narrow = call("POST", "/v1/keys", {"name": "live-check narrow", "scopes": ["responses.*"], "expires_at": "2099-01-01T00:00:00Z"})
+unknown = call("POST", "/v1/keys", {"name": "live-check misspelt", "scopes": ["responses.*", "enviroments.read"]})
+check("a key's scope that matches no action there is is refused, by name", unknown[0] == 400 and "'enviroments.read' matches no action" in unknown[1]["error"]["message"], unknown)
+status, narrow = call("POST", "/v1/keys", {"name": "live-check narrow", "scopes": ["responses.*", "environments.read"], "expires_at": "2099-01-01T00:00:00Z"})
+limited = narrow["key"]
+lacking = call("POST", "/v1/responses", {"model": "live/shell/none/none", "input": "echo not-run"}, key=limited)
+check("running a turn is using what its line names: a key that may not read the harness runs nothing with it",
+      lacking[0] == 403 and "which does not allow harnesses.read" in lacking[1]["error"]["message"], lacking)
+call("DELETE", f"/v1/keys/{narrow['id']}")
+status, narrow = call("POST", "/v1/keys", {"name": "live-check narrow", "scopes": ["responses.*", "environments.read", "harnesses.read"], "expires_at": "2099-01-01T00:00:00Z"})
 limited = narrow["key"]
 ran = call("POST", "/v1/responses", {"model": "live/shell/none/none", "input": "echo as-a-limited-key"}, key=limited)[1]
 sessions_made.add(ran.get("metadata", {}).get("hg_session"))
@@ -209,7 +227,9 @@ check("a key says who made it and how it ends, and a turn says which key sent it
       and limited not in json.dumps(call("GET", "/v1/keys")[1]), (narrow.get("created_by"), narrow.get("hint")))
 check("a key acts as the owner within its scopes: it runs a turn, is refused what it is limited away from, is told what it may do, and makes no key",
       status == 200 and "as-a-limited-key" in said(ran) and refused[0] == 403 and "which does not allow providers.read" in refused[1]["error"]["message"]
-      and told["allows"] == ["me.read", "responses.read", "responses.write"] and (told["subject"], told["key"]) == ("owner", narrow["id"])
+      and told["allows"] == ["environments.read", "harnesses.read", "me.read", "responses.delete", "responses.read", "responses.write"]
+      and (told["subject"], told["key"]) == ("owner", narrow["id"])
+      and call("POST", "/v1/responses", {"model": "live/shell/none/none", "input": "echo more", "previous_response_id": ran["id"]}, key=limited)[0] == 403
       and call("POST", "/v1/keys", {"name": "live-check minted"}, key=limited)[0] == 403, (status, refused, told))
 check("a revoked key is refused", call("DELETE", f"/v1/keys/{narrow['id']}")[1].get("revoked") is True and call("GET", "/v1/permissions", key=limited)[0] == 401)
 check("usage is the organization's processor time, memory, network and storage", usage["cpu_seconds"] > 0 and usage["memory_byte_seconds"] > 0

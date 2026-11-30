@@ -48,26 +48,48 @@ async def test_a_key_is_refused_from_its_time_and_does_only_what_its_scopes_matc
     await ready(platform)
     _, key = await platform.keys.create(ORG, "first key", by=HOST)
     async with public(platform, key) as owner:
-        narrow = (await owner.post("/v1/keys", json={"name": "only responses", "scopes": ["responses.*", "sessions.read"], "expires_at": SOON})).json()
-        assert narrow["scopes"] == ["responses.*", "sessions.read"] and narrow["expires_at"].startswith(SOON[:19])
+        scopes = ["responses.*", "sessions.read", "environments.read", "harnesses.read"]
+        narrow = (await owner.post("/v1/keys", json={"name": "only responses", "scopes": scopes, "expires_at": SOON})).json()
+        assert narrow["scopes"] == scopes and narrow["expires_at"].startswith(SOON[:19])
         async with public(platform, narrow["key"]) as app:
-            assert (await app.post("/v1/responses", json={"model": LINE, "input": "x", "background": True})).status_code == 200
+            sent = await app.post("/v1/responses", json={"model": LINE, "input": "x", "background": True})
+            assert sent.status_code == 200 and await run_next(platform) is not None
             assert (await app.get("/v1/sessions")).status_code == 200
             refused = await app.put("/v1/providers/p", json={"apis": {"anthropic": "https://api.example.com"}})
             assert refused.status_code == 403 and refused.json()["error"]["message"] == (
-                "this API key is limited to responses.*, sessions.read, which does not allow providers.write")
+                f"this API key is limited to {', '.join(scopes)}, which does not allow providers.write")
             assert (await app.get("/v1/providers")).status_code == 403 and (await app.delete(f"/v1/keys/{narrow['id']}")).status_code == 403
+            assert (await app.delete("/v1/environments/default")).status_code == 403    # reading is neither writing nor deleting
+            # To continue a session is to change it: a key that only reads sessions sends first requests, and no more.
+            more = await app.post("/v1/responses", json={"model": LINE, "input": "x", "previous_response_id": sent.json()["id"]})
+            assert more.status_code == 403 and more.json()["error"]["message"].endswith("which does not allow sessions.write")
             said = (await app.get("/v1/permissions")).json()                         # asking what it may do is never limited
             assert (said["subject"], said["key"]) == (OWNER, narrow["id"])
-            assert said["allows"] == ["me.read", "responses.read", "responses.write", "sessions.read"]
+            assert said["allows"] == ["environments.read", "harnesses.read", "me.read", "responses.delete", "responses.read",
+                                      "responses.write", "sessions.read"]
+        # Running a turn is using what its line names: a key that reads none of them runs nothing, and one that
+        # reads the environment and the harness still names no provider. Nothing of a refused request is queued.
+        for held, lacks in ((["responses.*"], "environments.read"), (["responses.*", "environments.read"], "harnesses.read"),
+                            (["responses.*", "environments.read", "harnesses.read"], "providers.read")):
+            other = (await owner.post("/v1/keys", json={"name": "runs", "scopes": held})).json()
+            async with public(platform, other["key"]) as app:
+                line = LINE if lacks != "providers.read" else "default/echo/anywhere/a-model"
+                refused = await app.post("/v1/responses", json={"model": line, "input": "x"})
+                assert refused.status_code == 403 and refused.json()["error"]["message"].endswith(f"which does not allow {lacks}"), refused.text
+        assert len(await platform.db.all(None, "SELECT id FROM turns")) == 1
         await platform.db.run(None, "UPDATE keys SET expires_at = now() - interval '1 second' WHERE id = %s", [narrow["id"]])
         async with public(platform, narrow["key"]) as late:
             ended = await late.get("/v1/sessions")
             assert ended.status_code == 401 and ended.json()["error"]["code"] == "invalid_api_key"
         everything = (await owner.get("/v1/permissions")).json()["allows"]
-        assert {"keys.write", "keys.read_all", "keys.write_all", "sessions.read_all", "sessions.write_all", "providers.write", "usage.read"} <= set(everything)
-        assert everything == sorted(everything)
+        assert {"keys.write", "keys.delete", "keys.read:all", "keys.delete:all", "sessions.read:all", "sessions.write", "sessions.write:all",
+                "sessions.delete:all", "files.read:all", "files.delete:all", "providers.write", "providers.delete", "packages.read",
+                "containers.delete", "usage.read"} <= set(everything)
+        assert everything == sorted(everything) and not [action for action in everything if action.rpartition(".")[2].partition(":")[0] not in ("read", "write", "delete")]
+        unknown = await owner.post("/v1/keys", json={"name": "x", "scopes": ["responses.*", "sesions.read"]})     # a scope that could never allow anything
+        assert unknown.status_code == 400 and unknown.json()["error"]["param"] == "scopes" and "'sesions.read' matches no action" in unknown.json()["error"]["message"]
         for body, param in (({"name": "x", "scopes": ["everything"]}, "scopes"), ({"name": "x", "scopes": "responses.*"}, "scopes"),
+                            ({"name": "x", "scopes": ["sessions.read_all"]}, "scopes"), ({"name": "x", "scopes": ["providers.list"]}, "scopes"),
                             ({"name": "x", "expires_at": "soon"}, "expires_at"), ({"name": "x", "expires_at": "2001-01-01T00:00:00Z"}, "expires_at"),
                             ({"name": "x", "role": "admin"}, "role"), ({"name": ""}, "name"), ({"scopes": []}, "name")):
             wrong = await owner.post("/v1/keys", json=body)
@@ -103,7 +125,7 @@ async def test_a_key_acts_as_whoever_made_it_and_theirs_are_anothers_only_where_
             assert (await a.get(f"/v1/sessions/{session}")).json()["owner"] == "member-a"
             assert (await b.get(f"/v1/sessions/{session}")).status_code == 403        # and her limits are its limits
             assert (await as_a.get("/v1/permissions")).json()["allows"] == (await a.get("/v1/permissions")).json()["allows"]
-            assert "sessions.read_all" not in (await a.get("/v1/permissions")).json()["allows"]
+            assert "sessions.read:all" not in (await a.get("/v1/permissions")).json()["allows"]
         assert [key["id"] for key in (await a.get("/v1/keys")).json()["data"]] == [hers["id"]]       # each lists their own,
         assert [key["id"] for key in (await b.get("/v1/keys")).json()["data"]] == [his["id"]]
         refused = await b.delete(f"/v1/keys/{hers['id']}")                             # and revokes their own

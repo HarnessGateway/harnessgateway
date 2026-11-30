@@ -10,12 +10,11 @@ from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
 from harnessgateway.api.containers import Work
-from harnessgateway.api.http import Api, answered, reaches
+from harnessgateway.api.http import SESSION_READ, Api, answered, session_named
 from harnessgateway.domain import view
 from harnessgateway.domain.principal import Principal
 from harnessgateway.domain.snapshot import CHUNK, Entry
 from harnessgateway.errors import NotFound
-from harnessgateway.ids import is_id, session_of
 
 
 def routes(api: Api) -> list[Route]:
@@ -28,17 +27,12 @@ def routes(api: Api) -> list[Route]:
         return made[0]
 
     async def link(request: Request, who: Principal) -> Any:
-        container = request.path_params["id"]
-        if not is_id(container, "container"):
-            raise NotFound(f"there is no container {container}")
-        try:
-            session = await platform.sessions.get(who.org_id, session_of(container))
-        except NotFound:
-            raise NotFound(f"there is no container {container}") from None
-        await reaches(platform, who, session.id)
+        """A link to the session's work. Making one changes nothing, and opens what the caller may already read:
+        so it is asked for as reading the session, though it is a POST."""
+        session_id = await session_named(platform, who, request.path_params["id"])
         expires_at = int(time.time()) + view.LASTS_S
-        token = view.sign(await signing_key(), who.org_id, session.id, expires_at=expires_at)
-        return {"url": f"/view/{token}/", "expires_at": expires_at}
+        token = view.sign(await signing_key(), who.org_id, session_id, expires_at=expires_at)
+        return {"object": "session.view", "url": f"/view/{token}/", "expires_at": expires_at}
 
     async def span(org_id: str, entry: Entry, first: int, last: int) -> AsyncIterator[bytes]:
         """Bytes `first` to `last` of a file, reading only the chunks that hold them."""
@@ -72,5 +66,5 @@ def routes(api: Api) -> list[Route]:
         return StreamingResponse(span(named[0], entry, first, last), status_code=206 if asked else 200,
                                  media_type=kind, headers=headers)
 
-    return [api.route("/v1/containers/{id}/view", "POST", "containers.read", link),
+    return [api.route("/v1/sessions/{id}/view", "POST", SESSION_READ, link),
             Route("/view/{token}/{path:path}", answered(file), methods=["GET"])]

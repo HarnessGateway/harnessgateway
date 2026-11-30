@@ -44,20 +44,25 @@ Extensions are a chain, so every seam says what several of them together mean.
 | `console()` | None | Each extension's folder, under `/console/x/<name>/` |
 
 What a caller makes is theirs: a session they started, an API key that acts as them, a file they uploaded. When
-someone else reaches one, `authorize` is asked a second question: `sessions.read_all` or `sessions.write_all`;
-for another's API key, `keys.read_all` or `keys.write_all`; for another's uploaded file, `files.read_all` or
-`files.write_all`. The core alone allows them, and has one person; an extension with people says who may. A pattern
-`files.*` allows them: a role that keeps files private names `files.read` and `files.write`.
+someone else reaches one, `authorize` is asked a second question: the same action with the scope `:all`
+(`sessions.read:all`, `sessions.write:all`, `sessions.delete:all`; `keys.read:all`, `keys.delete:all`;
+`files.read:all`, `files.delete:all`). The core alone allows them, and has one person; an extension with people
+says who may. A pattern without `:all` never allows an action with it: a role's `files.*`, or `*.*`, is everything
+of one's own, and `*.*:all` is everything.
 
 `who` is a `Principal`: its organization, its `subject` (who is calling), and, when they came with an API key,
 that `key` and its `scopes`. A key acts as whoever made it: `owner` in the core, and whatever subject an extension's
 `authenticate` named when one of its people made the key. A key's scopes are checked by the core before any
 extension is asked, so an extension answers for the person, and never has to know the key. `permission.allows` and
-`permission.within` are the rule of a pattern, for an extension whose roles are made of them; `permit` and `may`
-ask the whole question (the key's scopes, then every extension) from an extension's own route.
+`permission.within` are the rule of a pattern, for an extension whose roles are made of them, and
+`permission.known` refuses a pattern that matches none of `api.actions`: every action this installation has.
+`permit` and `may` ask the whole question (the key's scopes, then every extension) from an extension's own route.
 
-Every route names what it does as `noun.read` or `noun.write` (`responses.write`, `providers.read`, …): that is
-what `authorize` is asked about.
+Every route names what it does as `noun.read`, `noun.write`, or `noun.delete` (`responses.write`,
+`providers.read`, `keys.delete`, …): reading for a `GET`, deleting for a `DELETE`, and writing otherwise. That is
+what `authorize` is asked about, and a route that names anything else is refused when the platform starts.
+Running a turn also asks to read the environment, the harness, and the provider its line names, and continuing
+or forking a session asks `sessions.write`.
 
 ## Changes and events
 

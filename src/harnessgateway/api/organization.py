@@ -8,19 +8,9 @@ from starlette.requests import Request
 from starlette.routing import Route
 
 from harnessgateway import __version__
-from harnessgateway.api.http import (
-    KEYS_CHANGE_ALL,
-    KEYS_READ_ALL,
-    Api,
-    listing,
-    make_key,
-    may,
-    parse_object,
-    read_body,
-    theirs,
-)
+from harnessgateway.api.http import Api, listing, make_key, may, parse_object, read_body, theirs
 from harnessgateway.domain import contract, schema
-from harnessgateway.domain.permission import ANYONE
+from harnessgateway.domain.permission import ANYONE, everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.errors import Invalid
 
@@ -44,16 +34,16 @@ def routes(api: Api) -> list[Route]:
 
     async def key_create(request: Request, who: Principal) -> Any:
         """A key that acts as the caller."""
-        return await make_key(platform, who, parse_object(await read_body(request)), subject=who.subject)
+        return await make_key(api, who, parse_object(await read_body(request)), subject=who.subject)
 
     async def key_list(request: Request, who: Principal) -> Any:
         """The caller's own keys; everyone's, for a caller who may read those."""
-        mine = None if await may(platform, who, KEYS_READ_ALL) else who.subject
+        mine = None if await may(platform, who, everyones("keys.read")) else who.subject
         return listing([key.shown() for key in await keys.all(who.org_id, subject=mine)])
 
     async def key_revoke(request: Request, who: Principal) -> Any:
         key = await keys.get(who.org_id, request.path_params["id"])
-        await theirs(platform, who, key.subject, KEYS_CHANGE_ALL)
+        await theirs(platform, who, key.subject, "keys.delete")
         await keys.revoke(who.org_id, key.id, by=who.subject)
         return {"id": key.id, "object": "key", "revoked": True}
 
@@ -72,7 +62,7 @@ def routes(api: Api) -> list[Route]:
         api.route("/v1/usage", "GET", "usage.read", usage),
         api.route("/v1/keys", "POST", "keys.write", key_create),
         api.route("/v1/keys", "GET", "keys.read", key_list),
-        api.route("/v1/keys/{id}", "DELETE", "keys.write", key_revoke),
+        api.route("/v1/keys/{id}", "DELETE", "keys.delete", key_revoke),
         api.route("/v1/permissions", "GET", ANYONE, permissions),
         api.route("/v1/platform", "GET", "platform.read", about),
     ]

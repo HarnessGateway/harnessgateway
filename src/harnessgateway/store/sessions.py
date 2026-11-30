@@ -26,7 +26,7 @@ class Session:
     """A session, and what its latest turn ran with."""
 
     id: str
-    owner: str | None                          # who started it
+    owner: str                                 # who started it
     head_turn_id: str | None
     forked_from_turn_id: str | None
     folder_snapshot_id: str | None             # the snapshot its folders hold where the driver keeps them
@@ -52,7 +52,7 @@ class Sessions:
             raise NotFound(f"there is no session {session_id}")
         return Session(**row)
 
-    async def owner(self, org_id: str, session_id: str) -> str | None:
+    async def owner(self, org_id: str, session_id: str) -> str:
         """Who started the session."""
         row = await self._db.one(org_id, f"SELECT {_OWNER} AS owner FROM sessions s WHERE s.org_id = %s AND s.id = %s",
                                  [org_id, session_id])

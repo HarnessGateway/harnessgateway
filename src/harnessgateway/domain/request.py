@@ -133,9 +133,11 @@ def validate(body: object) -> dict[str, Any]:
 def without_credentials(body: dict[str, Any], new_placeholder: Callable[[], str],
                         ) -> tuple[dict[str, Any], list[BoundSecret]]:
     """The request with a placeholder in place of every credential it carries, and each credential bound to where
-    the request says it goes. A request's credentials are those of the MCP servers it names: their `headers` and
-    their `authorization`, which may go to that server's host and nowhere else. The request is kept, shown and
-    given to its harness with the placeholders; only the egress proxy is told the values."""
+    the request says it goes. A request's credentials are those of the MCP servers it names (their `headers` and
+    their `authorization`, which may go to that server's host and nowhere else) and the secrets it gives a
+    container for a domain (`domain_secrets`, each of which may go to that domain). They are found wherever the
+    request may hold them: among its tools, and in an item of its input that carries tools. The request is kept,
+    shown and given to its harness with the placeholders; only the egress proxy is told the values."""
     bound: list[BoundSecret] = []
 
     def hidden(value: str, host: str) -> str:
@@ -144,23 +146,35 @@ def without_credentials(body: dict[str, Any], new_placeholder: Callable[[], str]
             bound.append(BoundSecret((host,), value, placeholder))
         return placeholder
 
-    def clean(tool: Any) -> Any:
-        if not isinstance(tool, dict) or tool.get("type") != "mcp":
-            return tool
+    def host_of(entry: object) -> str:
         try:
-            url = urlsplit(tool.get("server_url") or "")
-            host = str(HostEntry(url.hostname, url.port)) if url.hostname else ""
-        except ValueError:                         # not an address at all
-            host = ""
-        cleaned = dict(tool)
-        if isinstance(tool.get("authorization"), str):
-            cleaned["authorization"] = hidden(tool["authorization"], host)
-        if isinstance(tool.get("headers"), dict):
-            cleaned["headers"] = {name: hidden(value, host) for name, value in tool["headers"].items()}
+            return str(HostEntry.parse(entry))
+        except Invalid:                            # not a host at all
+            return ""
+
+    def clean(value: Any) -> Any:
+        if isinstance(value, list):
+            return [clean(each) for each in value]
+        if not isinstance(value, dict):
+            return value
+        cleaned = {name: clean(inner) for name, inner in value.items()}
+        if value.get("type") == "mcp":
+            try:
+                url = urlsplit(value.get("server_url") or "")
+                host = str(HostEntry(url.hostname, url.port)) if url.hostname else ""
+            except ValueError:                     # not an address at all
+                host = ""
+            if isinstance(value.get("authorization"), str):
+                cleaned["authorization"] = hidden(value["authorization"], host)
+            if isinstance(value.get("headers"), dict):
+                cleaned["headers"] = {name: hidden(secret, host) for name, secret in value["headers"].items()}
+        if isinstance(value.get("domain_secrets"), list):
+            cleaned["domain_secrets"] = [
+                {**secret, "value": hidden(secret["value"], host_of(secret.get("domain")))}
+                if isinstance(secret, dict) and isinstance(secret.get("value"), str) else secret     # one with no value
+                for secret in value["domain_secrets"]]                                               # holds no secret
         return cleaned
-    if not isinstance(body.get("tools"), list):
-        return body, bound
-    return {**body, "tools": [clean(tool) for tool in body["tools"]]}, bound
+    return {**body, **{name: clean(body[name]) for name in ("tools", "input") if name in body}}, bound
 
 
 def _content(item: object) -> list[Any]:

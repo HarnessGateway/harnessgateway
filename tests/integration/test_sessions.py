@@ -52,15 +52,16 @@ async def test_a_session_is_its_owners_and_anyone_else_reaches_it_only_when_ever
         for path in (f"/v1/sessions/{session}", f"/v1/sessions/{session}/turns", f"/v1/responses/{first['id']}",
                      f"/v1/responses/{first['id']}/input_items", f"/v1/containers/{container}", f"/v1/containers/{container}/files"):
             assert (await a.get(path)).status_code == 200, path
-        assert (await a.post(f"/v1/containers/{container}/view")).status_code == 200
+        assert (await a.post(f"/v1/sessions/{session}/view")).status_code == 200
+        assert [each["id"] for each in (await a.get("/v1/containers")).json()["data"]] == [container]
 
         # Someone else does not: not to read it, and not to change it. Their own list has none of it.
-        assert (await b.get("/v1/sessions")).json()["data"] == []
+        assert (await b.get("/v1/sessions")).json()["data"] == [] and (await b.get("/v1/containers")).json()["data"] == []
         refusals = [await b.get(f"/v1/sessions/{session}"), await b.get(f"/v1/sessions/{session}/turns"),
                     await b.get(f"/v1/responses/{first['id']}"), await b.get(f"/v1/responses/{first['id']}?stream=true"),
                     await b.get(f"/v1/responses/{first['id']}/input_items"),
                     await b.get(f"/v1/containers/{container}"), await b.get(f"/v1/containers/{container}/files"),
-                    await b.post(f"/v1/containers/{container}/view"),
+                    await b.post(f"/v1/sessions/{session}/view"), await b.delete(f"/v1/containers/{container}"),
                     await b.put("/v1/harnesses/taken", json={"session": session, "path": "package"}),
                     await b.post("/v1/responses", json={"model": LINE, "input": "x", "previous_response_id": second["id"]}),      # to continue it,
                     await b.post("/v1/responses", json={"model": LINE, "input": "x", "previous_response_id": first["id"]}),       # or to fork it
@@ -87,4 +88,5 @@ async def test_a_session_is_its_owners_and_anyone_else_reaches_it_only_when_ever
         page = (await lead.get("/v1/sessions?limit=2")).json()
         assert len(page["data"]) == 2 and page["has_more"] and len((await lead.get(f"/v1/sessions?after={page['last_id']}")).json()["data"]) == 1
         assert (await b.get("/v1/sessions?limit=1")).json()["has_more"] is False
+        assert len((await lead.get("/v1/containers")).json()["data"]) == 3                   # and so is a page of containers
         assert (await lead.delete(f"/v1/sessions/{mine}")).json()["deleted"] and (await b.get("/v1/sessions")).json()["data"] == []

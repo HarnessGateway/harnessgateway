@@ -29,7 +29,7 @@ A caller sends a Responses request with an API key, and the platform takes it th
 2. **Claim.** A runner claims the turn under a row lock and keeps a heartbeat.
 3. **Prepare.** The runner installs the harness package once for that image. It restores the session's mind and
    work from the parent's snapshot, or starts them empty. It writes the turn's inputs: the request as sent, the
-   previous response, the handover history, the uploaded files, and the startup script. It binds every secret to a
+   previous response, the handover log, the uploaded files, and the startup script. It binds every secret to a
    placeholder and records, under a one-time token, what this sandbox may reach.
 4. **Run.** It starts one hardened container that runs the startup script and then the package's `run`. `run` reads
    the request, drives its harness CLI, and prints output items and stream events. The platform checks each line

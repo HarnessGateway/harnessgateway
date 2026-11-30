@@ -1,17 +1,35 @@
-"""Permissions. Every route names what it does as an action, `noun.verb` (`responses.write`, `providers.read`). A
-pattern is `noun.verb` in which either part may be `*`. An API key's scopes are patterns, and so is what an
-edition's role allows: this is the one rule of what a pattern allows, and of what is no wider than something else.
-There is no pattern that denies."""
+"""Permissions. Every route names what it does as an action: `noun.verb`, where the verb is `read`, `write`, or
+`delete` (`responses.write`, `providers.read`, `keys.delete`). What a caller makes is theirs (a session, a key, an
+uploaded file), and reaching someone else's is the same action with the scope `:all` (`sessions.read:all`).
+
+A pattern is an action in which the noun or the verb may be `*`. An API key's scopes are patterns, and so is what
+an edition's role allows: this is the one rule of what a pattern allows, and of what is no wider than something
+else. A pattern without `:all` never allows an action with it: `*.*` is everything of one's own, and `*.*:all` is
+everything. There is no pattern that denies."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from harnessgateway.errors import Invalid
 
 ANYONE = "me.read"                             # what every caller may do, whatever limits them: ask what they may do
+VERBS = ("read", "write", "delete")
 PATTERNS_MAX = 200
-_PART = r"(?:\*|[a-z][a-z0-9_]*)"
-_PATTERN = re.compile(rf"{_PART}\.{_PART}")
+_ALL = ":all"                                  # the scope of what is everyone's, and not only the caller's own
+_NOUN, _VERB = r"[a-z][a-z0-9_]*", "|".join(VERBS)
+_ACTION = re.compile(rf"{_NOUN}\.(?:{_VERB})(?:{_ALL})?")
+_PATTERN = re.compile(rf"(?:\*|{_NOUN})\.(?:\*|{_VERB})(?:{_ALL})?")
+
+
+def is_action(value: object) -> bool:
+    """Whether this is something a route may name: a noun, one of the three verbs, and at most the scope."""
+    return isinstance(value, str) and _ACTION.fullmatch(value) is not None
+
+
+def everyones(action: str) -> str:
+    """The action of doing this to what is someone else's."""
+    assert is_action(action) and not action.endswith(_ALL), f"{action!r} is an action on one's own"
+    return action + _ALL
 
 
 def checked(patterns: object, what: str) -> tuple[str, ...]:
@@ -22,15 +40,26 @@ def checked(patterns: object, what: str) -> tuple[str, ...]:
                       param=what)
     for pattern in patterns:
         if not isinstance(pattern, str) or not _PATTERN.fullmatch(pattern):
-            raise Invalid(f"{pattern!r} is not a pattern: noun.verb, with * for either part, as in providers.* or "
-                          "*.read", param=what)
+            raise Invalid(f"{pattern!r} is not a pattern: noun.verb, where the verb is {', '.join(VERBS)}, or * for "
+                          f"either part, as in providers.* or *.read; with {_ALL} for what is everyone's, as in "
+                          f"sessions.read{_ALL}", param=what)
     return tuple(dict.fromkeys(patterns))
+
+
+def known(patterns: Sequence[str], actions: Collection[str], what: str) -> None:
+    """Refuse a pattern that matches none of the actions there are: what could never allow anything is a mistake
+    (a misspelt noun), and is said, not kept."""
+    for pattern in patterns:
+        if not any(_covers(pattern, action) for action in actions):
+            raise Invalid(f"{pattern!r} matches no action of this installation: GET /v1/permissions lists them",
+                          param=what)
 
 
 def _covers(pattern: str, other: str) -> bool:
     """Whether everything `other` matches, `pattern` matches too. `other` is an action, or a pattern."""
-    (noun, verb), (other_noun, other_verb) = pattern.split("."), other.split(".")
-    return noun in ("*", other_noun) and verb in ("*", other_verb)
+    (named, _, scope), (other_named, _, other_scope) = pattern.partition(":"), other.partition(":")
+    (noun, verb), (other_noun, other_verb) = named.split("."), other_named.split(".")
+    return noun in ("*", other_noun) and verb in ("*", other_verb) and (bool(scope) or not other_scope)
 
 
 def allows(patterns: Sequence[str], action: str) -> bool:

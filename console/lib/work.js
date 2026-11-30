@@ -12,7 +12,7 @@ const links = new Map();                         // session → {base, until}
 export async function ensureView(session) {
   const held = links.get(session);
   if (held && held.until - Date.now() / 1000 > RENEW_S) return;
-  const link = await post(`/v1/containers/${containerOf(session)}/view`);
+  const link = await post(`/v1/sessions/${session}/view`);
   links.set(session, { base: link.url, until: link.expires_at });
 }
 /** Where a browser opens one of the session's files, or null before ensureView(session) has answered. */

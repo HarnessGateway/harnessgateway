@@ -98,9 +98,9 @@ class Edition(Extension):
         return Principal(org_id, user) if user else None
 
     async def authorize(self, who: Principal, action: str) -> None:
-        if who.subject == "reader" and action.endswith(".write"):
-            raise Forbidden(f"{who.subject} may read, and {action} is not reading")
-        if who.subject.startswith("member") and action.endswith("_all"):     # roles, in miniature: their own, not everyone's
+        if who.subject == "reader" and (not action.endswith(".read") or action == "packages.read"):
+            raise Forbidden(f"{who.subject} may read what there is, and {action} is not that")
+        if who.subject.startswith("member") and action.endswith(":all"):     # roles, in miniature: their own, not everyone's
             raise Forbidden(f"{who.subject} reaches what is their own, and {action} is everyone's")
 
     async def before_turn(self, who: Principal, request: dict[str, Any]) -> None:

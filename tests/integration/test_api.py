@@ -1,10 +1,13 @@
 """The public API, over HTTP, with a runner running beside it."""
 
 import asyncio
+import re
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
+import openai
 import pytest
 
 from harnessgateway.api.app import public_app
@@ -88,6 +91,17 @@ async def test_responses_files_and_containers_as_the_openai_api_has_them(http: h
     assert [file["path"] for file in listed] == ["/work/made.txt"]
     assert (await http.get(f"/v1/containers/{container}/files/{listed[0]['id']}/content")).content == b"by the agent"
     assert (await http.get("/v1/containers/cntr_nothing/files")).status_code == 404
+    # What an agent made is listed before what a tool hid: a cache of ten thousand files must not bury the work.
+    platform.driver.writes = {".cache/tool/a.bin": b"x", ".scratch.txt": b"x", "made.txt": b"by the agent", "site/.hidden/b": b"x", "site/index.html": b"<p>"}
+    hidden = (await http.post("/v1/responses", json={"model": LINE, "input": "more", "previous_response_id": done["id"]})).json()
+    paths = [file["path"] for file in (await http.get(f"/v1/containers/{container}/files")).json()["data"]]
+    assert paths == ["/work/made.txt", "/work/site/index.html", "/work/.cache/tool/a.bin", "/work/.scratch.txt", "/work/site/.hidden/b"]
+    first = (await http.get(f"/v1/containers/{container}/files?limit=2")).json()
+    assert first["has_more"] and [file["path"] for file in (await http.get(f"/v1/containers/{container}/files?limit=2&after={first['last_id']}")).json()["data"]] == paths[2:4]
+    done, platform.driver.writes = hidden, {}
+    held = (await http.get("/v1/containers")).json()                              # every session's work, as that API lists containers
+    assert [(each["id"], each["object"], each["name"]) for each in held["data"]] == [(container, "container", done["metadata"]["hg_session"])]
+    assert (held["first_id"], held["has_more"]) == (container, False) and (await http.get(f"/v1/containers?after={container}")).json()["data"] == []
     async with http.stream("POST", "/v1/responses", json={"model": LINE, "input": "more", "stream": True,
                                                           "previous_response_id": done["id"]}) as answer:
         kinds = [line.removeprefix("event: ") async for line in answer.aiter_lines() if line.startswith("event: ")]
@@ -105,6 +119,48 @@ async def test_responses_files_and_containers_as_the_openai_api_has_them(http: h
     assert unkept["status"] == "completed" and (await http.get(f"/v1/responses/{unkept['id']}")).status_code == 404
     assert (await http.delete(f"/v1/files/{uploaded['id']}")).json()["deleted"]
     assert (await http.post("/v1/responses", json=body)).json()["error"]["param"] == "input"       # the file is gone
+    gone = await http.delete(f"/v1/containers/{container}")                       # a container goes with its session, and is all of it
+    assert gone.json() == {"id": container, "object": "container.deleted", "deleted": True}
+    assert (await http.get(f"/v1/sessions/{done['metadata']['hg_session']}")).status_code == 404
+    assert (await http.delete(f"/v1/containers/{container}")).status_code == 404
+
+
+def openai_routes(*sources: str) -> set[tuple[str, str]]:
+    """The routes of some of OpenAI's APIs, as the pinned SDK's own source calls them: each a method and a path."""
+    resources, found = Path(openai.__file__).parent / "resources", set()
+    call = re.compile(r'self\._(get|post|delete|put|patch|get_api_list)\(\s*(?:path_template\(\s*)?f?"(/[^"]+)"')
+    for source in sources:
+        for file in ([resources / source] if source.endswith(".py") else sorted((resources / source).rglob("*.py"))):
+            found |= {("GET" if verb == "get_api_list" else verb.upper(), "/v1" + re.sub(r"\{[^}]*\}", "{}", path))
+                      for verb, path in call.findall(file.read_text())}
+    return found
+
+
+async def test_the_three_openai_apis_have_exactly_openais_routes(platform: Platform):
+    theirs = openai_routes("responses", "files.py", "containers")
+    assert len(theirs) == 21 and ("POST", "/v1/responses") in theirs and ("GET", "/v1/containers/{}/files/{}/content") in theirs
+    ours = {(method, re.sub(r"\{[^}]*\}", "{}", route.path)) for route in public_app(platform).routes
+            for method in (route.methods or set()) - {"HEAD"} if route.path.startswith(("/v1/responses", "/v1/files", "/v1/containers"))}
+    assert ours == theirs, (sorted(ours - theirs), sorted(theirs - ours))    # nothing of the platform's own, and none left unanswered
+
+
+async def test_what_of_an_openai_api_is_not_served_says_so_and_nothing_of_the_platforms_is_under_its_paths(http: httpx.AsyncClient):
+    await setup(http)
+    done = (await http.post("/v1/responses", json={"model": LINE, "input": "x"})).json()
+    container = "cntr_" + done["metadata"]["hg_session"][5:]
+    file = (await http.get(f"/v1/containers/{container}/files")).json()["data"]
+    refusals = {("POST", "/v1/responses/input_tokens"): "counting a request's input tokens is not supported",
+                ("POST", "/v1/responses/compact"): "compacting a conversation is not supported",
+                ("POST", "/v1/containers"): "making a container is not supported",
+                ("POST", f"/v1/containers/{container}/files"): "adding a file to a container is not supported",
+                ("DELETE", f"/v1/containers/{container}/files/cfile_x"): "deleting a container's file is not supported"}
+    for (method, path), why in refusals.items():
+        refused = await http.request(method, path, json={})
+        assert refused.status_code == 400 and refused.json()["error"]["type"] == "invalid_request_error", (method, path, refused.text)
+        assert refused.json()["error"]["message"].startswith(why), refused.text
+        assert (await http.request(method, path, json={}, headers={"Authorization": ""})).status_code == 401     # asked with a key, as any route
+    assert file == [] and (await http.post(f"/v1/containers/{container}/view")).status_code == 404        # a view link is the platform's own:
+    assert (await http.post(f"/v1/sessions/{done['metadata']['hg_session']}/view")).status_code == 200    # it is under a path of its own
 
 
 async def test_sessions_are_their_requests_and_responses_and_usage_is_the_organizations(http: httpx.AsyncClient, platform: Platform):
@@ -143,11 +199,12 @@ async def test_a_link_opens_a_sessions_files_to_a_browser_sandboxed_and_for_a_ti
     await setup(http)
     platform.driver.writes = {"site/index.html": b"<h1>made</h1>", "data.bin": 9 * 1024 * 1024, "empty.txt": b""}
     done = (await http.post("/v1/responses", json={"model": LINE, "input": "build"})).json()
-    container, nobody = "cntr_" + done["metadata"]["hg_session"][5:], {"Authorization": ""}
-    assert (await http.post(f"/v1/containers/{container}/view", headers=nobody)).status_code == 401       # a link is asked for with a key
-    assert (await http.post("/v1/containers/cntr_" + "0" * 26 + "/view")).status_code == 404
-    link = (await http.post(f"/v1/containers/{container}/view")).json()
-    assert link["url"].startswith("/view/") and link["expires_at"] > time.time() + 3000
+    session, nobody = done["metadata"]["hg_session"], {"Authorization": ""}
+    assert (await http.post(f"/v1/sessions/{session}/view", headers=nobody)).status_code == 401           # a link is asked for with a key
+    assert (await http.post("/v1/sessions/sess_" + "0" * 26 + "/view")).status_code == 404
+    assert (await http.post("/v1/sessions/nothing/view")).status_code == 404
+    link = (await http.post(f"/v1/sessions/{session}/view")).json()
+    assert link["object"] == "session.view" and link["url"].startswith("/view/") and link["expires_at"] > time.time() + 3000
     page = await http.get(link["url"] + "site/index.html", headers=nobody)                                # and opened without one
     assert page.status_code == 200 and page.text == "<h1>made</h1>" and page.headers["content-type"] == "text/html; charset=utf-8"
     assert page.headers["content-security-policy"].startswith("sandbox ") and page.headers["x-content-type-options"] == "nosniff"

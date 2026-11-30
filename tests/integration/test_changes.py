@@ -101,7 +101,7 @@ async def test_what_the_platform_does_for_itself_is_told_too_and_a_turn_that_was
     before = len(await told(platform))
     assert isinstance(platform.driver, FakeDriver)
     from harnessgateway.runner.turn import TurnRunner
-    unkept = await accept(platform, Principal(ORG, first), {"model": "default/shell/none/none", "input": "x", "store": False})
+    unkept = await accept(platform, Principal(ORG, OWNER, first), {"model": "default/shell/none/none", "input": "x", "store": False})
     await TurnRunner(platform).run(await platform.turns.claim("runner-tests"))
     await platform.forget(ORG, unkept.id)                                                # it leaves nothing, and no record:
     with pytest.raises(NotFound):

@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from harnessgateway.api.app import public_app
-from harnessgateway.domain.principal import Principal
+from harnessgateway.domain.principal import OWNER, Principal
 from harnessgateway.ids import DEFAULT_ORG
 from harnessgateway.platform import Platform
 from harnessgateway.store.db import Database
@@ -21,7 +21,7 @@ from harnessgateway.testing import emptied, extensions_under_test, package, plat
 
 ORG = DEFAULT_ORG
 SAMPLE = "tests.integration.edition:Edition"
-WHO = Principal(ORG, "key_tests")
+WHO = Principal(ORG, OWNER)                    # the one person the core has: whoever an edition makes of them, they may
 BY = WHO.subject
 LINE = "default/echo/none/none"
 

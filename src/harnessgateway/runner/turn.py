@@ -12,7 +12,7 @@ from typing import Any
 from harnessgateway.domain.contract import CACHE, STARTUP_FAILED
 from harnessgateway.domain.egress import Policy
 from harnessgateway.domain.events import LineError, RunOutput, storable
-from harnessgateway.domain.handover import NOTE_MAX, handover, note_path, pointer, stints
+from harnessgateway.domain.handover import NOTE_MAX, Ran, handover, note_path, pointer
 from harnessgateway.domain.outcome import Observed, decide
 from harnessgateway.domain.request import file_ids
 from harnessgateway.domain.resolve import Resolved
@@ -185,15 +185,15 @@ class TurnRunner:
         return _Ready(turn, resolved, plan, parent)
 
     async def _handover(self, turn: Turn, chain: Sequence[Turn], parent: Manifest) -> str:
-        """What the turn's harness is told when it takes the session over from another: who worked on it, each
-        with its package's own note of where its memory is, read from what the turn before left."""
-        worked = stints([(earlier.id, earlier.harness, str(earlier.line)) for earlier in chain])
+        """The session's handover log, for this turn's harness: each turn before it, and for each other harness
+        its package's own note of where its mind is, read from what the turn before left."""
+        past = [Ran(earlier.id, earlier.harness, str(earlier.line)) for earlier in chain]
         notes: dict[str, str | None] = {}
-        for harness in sorted({stint.harness for stint in worked} - {turn.harness}):
+        for harness in sorted({ran.harness for ran in past} - {turn.harness}):
             note = parent.entries.get(note_path(harness).lstrip("/"))     # a manifest's paths begin with no slash
             notes[harness] = None if note is None or note.kind != "f" else pointer(harness) if note.size > NOTE_MAX \
                 else await self._platform.snapshots.text(turn.org_id, note)
-        return handover(worked, turn.harness, notes)
+        return handover(past, turn.harness, notes)
 
     async def _sandbox(self, ready: _Ready, stop: _Stop, output: RunOutput, record: _Log,
                        ) -> tuple[Observed, dict[str, Any] | None]:

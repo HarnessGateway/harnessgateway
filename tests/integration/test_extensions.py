@@ -33,8 +33,7 @@ async def test_an_edition_replaces_parts_is_asked_and_told_and_adds_its_own_with
     assert isinstance(edition, Edition) and isinstance(platform.driver, FakeDriver)      # its driver runs the sandboxes
     assert edition.platform is platform                                                  # it was handed the platform
     assert await platform.db.all(None, "SELECT owner, name FROM migrations ORDER BY owner, name") == [
-        {"owner": "core", "name": "0001_core.sql"}, {"owner": "core", "name": "0002_keys.sql"},
-        {"owner": "core", "name": "0003_files.sql"}, {"owner": "sample", "name": "0001_edition.sql"}]
+        {"owner": "core", "name": "0001_core.sql"}, {"owner": "sample", "name": "0001_edition.sql"}]
     running = asyncio.create_task(Runner(platform, heartbeat_s=0.2).run())
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app(platform)), base_url="http://hg",
@@ -50,9 +49,11 @@ async def test_an_edition_replaces_parts_is_asked_and_told_and_adds_its_own_with
             assert sealed == f"sample:{ORG}/providers/p/key:sk-real"                     # its sealer sealed it, with no HG_SECRET_KEY
             refused = await http.put("/v1/environments/default", headers=reader, json={"image": "node:22"})
             assert refused.status_code == 403 and "may read" in refused.json()["error"]["message"]    # its say on who may
+            assert (await http.delete("/v1/providers/p", headers=reader)).status_code == 403           # deleting is not reading either
             assert (await http.get("/v1/environments", headers=reader)).status_code == 200
             assert (await http.get("/v1/harnesses/echo", headers=reader)).status_code == 200      # who reads harnesses reads which there are,
-            assert (await http.get("/v1/harnesses/echo/package", headers=reader)).status_code == 403     # and takes no package: that is changing them
+            assert (await http.get("/v1/harnesses/echo/package", headers=reader)).status_code == 403     # and takes no package: that is another thing to read
+            assert (await http.get("/v1/harnesses/echo/package", headers=admin)).status_code == 200
             await http.put("/v1/environments/default", headers=admin, json={"image": "node:22", "harnesses": ["echo"]})
             over = await http.post("/v1/responses", headers={"X-Sample-User": f"{ORG}/over-quota"}, json={"model": LINE, "input": "x"})
             assert over.status_code == 400 and "quota" in over.json()["error"]["message"]    # its say before a turn
@@ -87,8 +88,7 @@ async def test_a_second_extension_adds_its_own_beside_the_firsts_and_one_that_fa
     first, second = platform.extensions._all
     assert isinstance(first, Edition) and isinstance(second, Second) and second.started_after == ["sample", "second"]
     assert await platform.db.all(None, "SELECT owner, name FROM migrations ORDER BY owner, name") == [   # two files of one name
-        {"owner": "core", "name": "0001_core.sql"}, {"owner": "core", "name": "0002_keys.sql"},
-        {"owner": "core", "name": "0003_files.sql"}, {"owner": "sample", "name": "0001_edition.sql"},
+        {"owner": "core", "name": "0001_core.sql"}, {"owner": "sample", "name": "0001_edition.sql"},
         {"owner": "second", "name": "0001_edition.sql"}]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app(platform)), base_url="http://hg", timeout=30) as http:
         admin = {"X-Sample-User": f"{ORG}/admin"}

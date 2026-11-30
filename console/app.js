@@ -2,7 +2,7 @@
 // JavaScript modules, no build step. Extensions add pages and ways to sign in, and replace nothing. The sidebar
 // lists the pages the person signed in may use: each names the action it needs, and the platform says which they may do.
 import { toast } from "./components/feedback.js";
-import { get, session } from "./lib/api.js";
+import { get, may, session } from "./lib/api.js";
 import { add, clear, h, icon } from "./lib/dom.js";
 import { editions } from "./lib/editions.js";
 import { chat } from "./pages/chat/index.js";
@@ -14,11 +14,12 @@ import { sessions } from "./pages/sessions.js";
 import { usage } from "./pages/usage.js";
 
 const own = (id, label, page, action) => ({ id, label, page, action, icon: id });
-// The three definitions are listed for whoever may write them: their pages are where they are built.
+// A page is listed for whoever may read what it shows. What changes something is offered on it to whoever may do
+// that: writing for what makes or saves, deleting for what removes.
 const NAV = [
   ["", [own("chat", "Chat", chat, "responses.write")]],
-  ["Resources", [own("providers", "Providers", providers, "providers.write"), own("environments", "Environments", environments, "environments.write"),
-                 own("harnesses", "Harnesses", harnesses, "harnesses.write")]],
+  ["Resources", [own("providers", "Providers", providers, "providers.read"), own("environments", "Environments", environments, "environments.read"),
+                 own("harnesses", "Harnesses", harnesses, "harnesses.read")]],
   ["Activity", [own("sessions", "Sessions", sessions, "sessions.read"), own("usage", "Usage", usage, "usage.read")]],
   ["Organization", [own("keys", "API keys", keys, "keys.read")]],
 ];
@@ -30,7 +31,7 @@ for (const added of pages) {                    // an extension's pages, each in
 const PAGES = Object.fromEntries(NAV.flatMap(([, items]) => items).map(item => [item.id, item]));
 const $ = id => document.getElementById(id);
 let signedIn = false;
-const listed = item => !item.action || session.allows.has(item.action);
+const listed = item => !item.action || may(item.action);
 
 function signIn(message = "") {
   signedIn = false;
@@ -45,7 +46,7 @@ function signIn(message = "") {
 async function start() {
   try {
     session.allows = new Set((await get("/v1/permissions")).allows);
-    const platform = session.allows.has("platform.read") ? await get("/v1/platform") : null;
+    const platform = may("platform.read") ? await get("/v1/platform") : null;
     $("about").textContent = platform ? `v${platform.version} · isolation ${platform.isolation}` : "";
   } catch (error) {
     session.key = null;

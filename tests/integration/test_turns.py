@@ -118,8 +118,9 @@ async def test_a_session_continues_forks_and_changes_harness(platform: Platform)
     changed = await run(platform, model="default/other/none/none", previous_response_id=second.id)
     assert changed.session_id == first.session_id and changed.harness == "other"
     told = driver.found[-1]["handover.txt"]                               # who worked on it, and nothing of what was said
-    assert told.startswith("Handover. ") and "history.json" not in driver.found[-1]
-    assert f"1. echo, as {LINE}: {first.id}, {second.id}\n   Its memory: it left no note of where; look in /mind.\n" in told
+    assert told.startswith("Handover log for this session. ")
+    assert told.endswith(f"Turn 1. {first.id}: echo, on {LINE}\n   Stores its mind in: it left no note of where; look in /mind.\n"
+                         f"Turn 2. {second.id}: echo, on {LINE}\n   Stores its mind in: it left no note of where; look in /mind.\n")
     assert await work_files(platform, changed) == {"a.txt": b"one", "b.txt": b"two"}
     assert [row["refs"] for row in await chunk_rows(platform)] == [1, 2, 4]     # a chunk is kept once, however often named
     waiting = await accept(platform, WHO, {"model": LINE, "input": "x"})
@@ -199,22 +200,27 @@ async def test_a_harness_taking_a_session_over_is_told_where_those_before_it_kee
     driver.remembers = {".harnessgateway/echo/memory": b"/mind/.echo/log.jsonl: a JSON line for each message.\n",
                         ".echo/log.jsonl": b'{"said": "the code is HERON"}\n'}
     first = await run(platform)
-    assert driver.found[-1]["handover.txt"] == ""                           # a session's first turn is no handover
+    assert driver.found[-1]["handover.txt"] == ""                           # a session's first turn: nothing came before it
     driver.remembers = {".harnessgateway/other/memory": b"x" * 20_000}       # a note too long to repeat
     second = await run(platform, model="default/other/none/none", previous_response_id=first.id)
     told = driver.found[-1]["handover.txt"]
-    assert f"1. echo, as {LINE}: {first.id}\n   Its memory: /mind/.echo/log.jsonl: a JSON line for each message.\n" in told
+    assert told.endswith(f"Turn 1. {first.id}: echo, on {LINE}\n   Stores its mind in: /mind/.echo/log.jsonl: a JSON line for each message.\n")
     assert "HERON" not in told and "HERON" not in json.dumps(driver.found[-1])       # nothing said is handed over: it is read
     assert (driver.folder(driver.plans[-1], "/mind") / ".echo/log.jsonl").read_text() == '{"said": "the code is HERON"}\n'
     driver.remembers = {}
     same = await run(platform, model="default/other/none/none", previous_response_id=second.id)
-    assert driver.found[-1]["handover.txt"] == ""                           # its own turn came last
+    mine = "   This is the harness you are: its mind is your own.\n"
+    assert driver.found[-1]["handover.txt"].endswith(                       # its own turn came last: the log is there all the same
+        f"Turn 1. {first.id}: echo, on {LINE}\n   Stores its mind in: /mind/.echo/log.jsonl: a JSON line for each message.\n"
+        f"Turn 2. {second.id}: other, on default/other/none/none\n{mine}")
     back = await run(platform, previous_response_id=same.id)                # the first harness returns
+    theirs = "   Stores its mind in: it says where in /mind/.harnessgateway/other/memory\n"
     assert driver.found[-1]["handover.txt"].endswith(
-        f"1. echo, as {LINE}: {first.id}\n   This is the harness you are: its memory is your own.\n"
-        f"2. other, as default/other/none/none: {second.id}, {same.id}\n   Its memory: it says where in /mind/.harnessgateway/other/memory\n")
+        f"Turn 1. {first.id}: echo, on {LINE}\n{mine}"
+        f"Turn 2. {second.id}: other, on default/other/none/none\n{theirs}"
+        f"Turn 3. {same.id}: other, on default/other/none/none\n{theirs}")
     await run(platform, model="default/third/none/none", previous_response_id=first.id)     # a fork is told of its own past only
-    assert "other" not in driver.found[-1]["handover.txt"] and f": {first.id}\n" in driver.found[-1]["handover.txt"]
+    assert "other" not in driver.found[-1]["handover.txt"] and f"Turn 1. {first.id}: echo" in driver.found[-1]["handover.txt"]
     assert back.session_id == first.session_id
 
 

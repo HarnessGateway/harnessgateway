@@ -12,19 +12,23 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from harnessgateway.domain import permission
 from harnessgateway.domain.events import storable
-from harnessgateway.domain.permission import ANYONE, allows
+from harnessgateway.domain.permission import ANYONE, allows, everyones
 from harnessgateway.domain.principal import Principal
-from harnessgateway.errors import Forbidden, Invalid, Refused, TooLarge, Unauthorized
+from harnessgateway.errors import Forbidden, Invalid, NotFound, Refused, TooLarge, Unauthorized
+from harnessgateway.ids import is_id
 from harnessgateway.platform import Platform
 
 log = logging.getLogger(__name__)
 
 BODY_MAX = 32 * 1024 * 1024
 SUBJECT = "hg-subject"                         # the header an answer names its caller in
-READ_ALL, CHANGE_ALL = "sessions.read_all", "sessions.write_all"      # reaching sessions that are someone else's
-KEYS_READ_ALL, KEYS_CHANGE_ALL = "keys.read_all", "keys.write_all"    # and keys that are,
-FILES_READ_ALL, FILES_CHANGE_ALL = "files.read_all", "files.write_all"      # and uploaded files
+SESSION_READ, SESSION_WRITE, SESSION_DELETE = "sessions.read", "sessions.write", "sessions.delete"
+# What is asked beside the action a route names: changing a session (continuing one is a response, so no route
+# names it), and reaching a session, a key, or an uploaded file that is someone else's.
+BESIDE = (ANYONE, SESSION_WRITE, *(everyones(action) for action in (
+    SESSION_READ, SESSION_WRITE, SESSION_DELETE, "keys.read", "keys.delete", "files.read", "files.delete")))
 KEY_FIELDS = ("name", "expires_at", "scopes")                         # what a key is made from
 Handler = Callable[[Request, Principal], Awaitable[Any]]
 _calling: ContextVar[Principal | None] = ContextVar("calling", default=None)
@@ -65,8 +69,7 @@ class Api:
     authenticated and authorized exactly as the core's own are."""
 
     platform: Platform
-    actions: set[str] = field(default_factory=lambda: {
-        ANYONE, READ_ALL, CHANGE_ALL, KEYS_READ_ALL, KEYS_CHANGE_ALL, FILES_READ_ALL, FILES_CHANGE_ALL})
+    actions: set[str] = field(default_factory=lambda: set(BESIDE))   # every action there is: what a caller is told
 
     async def who(self, request: Request) -> Principal:
         """Who is calling: an extension's answer first, then whoever an API key belongs to."""
@@ -79,8 +82,11 @@ class Api:
         return who
 
     def route(self, path: str, method: str, action: str, handler: Handler) -> Route:
-        """A route for an authenticated caller who may do `action` (`responses.write`, `providers.read`, …)."""
-        self.actions.add(action)                   # every action there is: what a caller is told they may do
+        """A route for an authenticated caller who may do `action` (`responses.write`, `providers.read`, …): what
+        the route does, which is reading for a GET, deleting for a DELETE, and writing otherwise, unless it says
+        why not."""
+        assert permission.is_action(action), f"{method} {path}: {action!r} is not noun.read, noun.write, or noun.delete"
+        self.actions.add(action)
 
         async def handle(request: Request) -> Any:
             who = await self.who(request)
@@ -94,6 +100,13 @@ class Api:
             response.headers[SUBJECT] = who.subject        # so a client knows which owner is itself
             return response
         return Route(path, answered(handle), methods=[method])
+
+    def refuses(self, path: str, method: str, why: str) -> Route:
+        """A route of an API served here that is not itself served: it answers an authenticated caller with why,
+        and what to do instead, where a route that is missing would say only that nothing is there."""
+        async def refuse(request: Request, who: Principal) -> Any:
+            raise Invalid(why)
+        return self.route(path, method, ANYONE, refuse)
 
 
 async def permit(platform: Platform, who: Principal, action: str) -> None:
@@ -113,12 +126,15 @@ async def may(platform: Platform, who: Principal, action: str) -> bool:
     return True
 
 
-async def make_key(platform: Platform, who: Principal, sent: dict[str, Any], *, subject: str) -> dict[str, Any]:
+async def make_key(api: Api, who: Principal, sent: dict[str, Any], *, subject: str) -> dict[str, Any]:
     """Make a key that acts as `subject` from what a caller sent, and answer it with the key itself: the only time
-    that is shown. A caller whose own key is limited makes none: a key it made could reach further, or last
-    longer, than itself."""
+    that is shown. Its scopes are patterns that each match an action this installation has. A caller whose own key
+    is limited makes none: a key it made could reach further, or last longer, than itself."""
+    platform = api.platform
     if unknown := sorted(set(sent) - set(KEY_FIELDS)):
         raise Invalid(f"a key is made from {', '.join(KEY_FIELDS)}", param=unknown[0])
+    if sent.get("scopes") is not None:
+        permission.known(permission.checked(sent["scopes"], "scopes"), api.actions, "scopes")
     if who.key is not None and (await platform.keys.get(who.org_id, who.key)).limited:
         raise Forbidden("a key that is limited makes no key: make one with a key that has no scopes and no end, or "
                         "signed in")
@@ -127,18 +143,26 @@ async def make_key(platform: Platform, who: Principal, sent: dict[str, Any], *, 
     return {**key.shown(), "key": text}
 
 
-async def theirs(platform: Platform, who: Principal, owner: str | None, everyones: str) -> None:
+async def theirs(platform: Platform, who: Principal, owner: str, action: str) -> None:
     """What someone made is theirs: a session they started, a key that acts as them, a file they uploaded. Its owner
-    reaches it. Anyone else who does is reaching everyone's, and is asked about as that (`everyones`: an action such
-    as `sessions.read_all`). The core alone allows it, and has nobody else."""
+    does `action` to it. Anyone else who does is reaching everyone's, and is asked about as that (`sessions.read:all`).
+    The core alone allows it, and has nobody else."""
     if owner != who.subject:
-        await permit(platform, who, everyones)
+        await permit(platform, who, everyones(action))
 
 
-async def reaches(platform: Platform, who: Principal, session_id: str, *, to_change: bool = False) -> None:
-    """Refuse unless the caller may reach this session: it is theirs, or everyone's are theirs to reach."""
-    await theirs(platform, who, await platform.sessions.owner(who.org_id, session_id),
-                 CHANGE_ALL if to_change else READ_ALL)
+async def reaches(platform: Platform, who: Principal, session_id: str, action: str = SESSION_READ) -> None:
+    """Refuse unless the caller may reach this session, to read it, change it, or delete it: it is theirs, or
+    everyone's are theirs to reach."""
+    await theirs(platform, who, await platform.sessions.owner(who.org_id, session_id), action)
+
+
+async def session_named(platform: Platform, who: Principal, session_id: object, action: str = SESSION_READ) -> str:
+    """The id of the session a caller named, once it is one they may reach; or that there is none."""
+    if not is_id(session_id, "session"):
+        raise NotFound(f"there is no session {session_id}")
+    await reaches(platform, who, str(session_id), action)
+    return str(session_id)
 
 
 async def read_body(request: Request, limit: int = BODY_MAX) -> bytes:

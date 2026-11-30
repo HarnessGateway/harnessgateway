@@ -25,8 +25,8 @@ class Key:
     id: str
     name: str
     subject: str                               # who it acts as
-    created_by: str | None                     # who made it; None: it was made before that was kept
-    hint: str | None                           # the last characters of the key itself; None, the same
+    created_by: str                            # who made it
+    hint: str                                  # the last characters of the key itself
     scopes: list[str]                          # the patterns it is limited to; none: it is not limited
     created_at: datetime
     expires_at: datetime | None                # from when it is refused; None: never

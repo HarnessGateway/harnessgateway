@@ -7,16 +7,24 @@ CREATE TABLE orgs (
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- API keys. Only a hash of a key is kept.
+-- API keys. Only a hash of a key is kept, with its last characters: by those, someone who finds a key knows which
+-- it is. A key acts as someone (the installation's owner, unless an edition has other people), says who made it,
+-- and may be limited: to the patterns of actions in its scopes (none: it is not limited), and until a time.
 CREATE TABLE keys (
     id            text PRIMARY KEY,
     org_id        text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
     name          text NOT NULL,
     hash          text NOT NULL UNIQUE,
+    subject       text NOT NULL,
+    created_by    text NOT NULL,
+    hint          text NOT NULL,
+    scopes        jsonb NOT NULL DEFAULT '[]',
     created_at    timestamptz NOT NULL DEFAULT now(),
+    expires_at    timestamptz,
     last_used_at  timestamptz,
     revoked_at    timestamptz
 );
+CREATE INDEX keys_subject ON keys (org_id, subject);
 
 -- Providers, environments and harnesses: one shape. `spec` is the definition; `sealed` its secret values, by name.
 CREATE TABLE resources (
@@ -51,17 +59,19 @@ CREATE TABLE installs (
     UNIQUE (org_id, digest, image_id)
 );
 
--- Uploaded files: what a request's input may name. Their bytes are in the blob store.
+-- Uploaded files: what a request's input may name. A file is its uploader's. Their bytes are in the blob store.
 CREATE TABLE files (
     id          text PRIMARY KEY,
     org_id      text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
+    owner       text NOT NULL,
     filename    text NOT NULL,
     purpose     text NOT NULL,
     bytes       bigint NOT NULL,
     created_at  timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX files_owner ON files (org_id, owner, id DESC);
 
--- A session is a chain of turns on the same two folders.
+-- A session is a chain of turns on the same two folders. It is whoever sent its first turn's.
 CREATE TABLE sessions (
     id                   text PRIMARY KEY,
     org_id               text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
@@ -99,7 +109,8 @@ CREATE TABLE turns (
     snapshot_id        text,
     store              boolean NOT NULL DEFAULT true,
     cancel_requested   boolean NOT NULL DEFAULT false,
-    principal          text,                           -- who sent it
+    principal          text NOT NULL,                  -- who sent it
+    key_id             text,                           -- the API key they sent it with; NULL: they came with none
     runner_id          text,
     heartbeat_at       timestamptz,
     log                text NOT NULL DEFAULT '',

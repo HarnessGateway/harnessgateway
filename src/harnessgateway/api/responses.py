@@ -1,5 +1,5 @@
 """The OpenAI Responses API, as it is: create (blocking, streamed or in the background), retrieve, cancel, delete
-and input items. Nothing is added to it."""
+and input items. Nothing is added to it, and the two routes of it that are not served say so."""
 
 import json
 from collections.abc import AsyncIterator
@@ -9,8 +9,18 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
-from harnessgateway.api.http import FILES_READ_ALL, Api, listing, parse_object, reaches, read_body, theirs
-from harnessgateway.domain.line import Line
+from harnessgateway.api.http import (
+    SESSION_READ,
+    SESSION_WRITE,
+    Api,
+    listing,
+    parse_object,
+    permit,
+    reaches,
+    read_body,
+    theirs,
+)
+from harnessgateway.domain.line import NONE, Line
 from harnessgateway.domain.principal import Principal
 from harnessgateway.domain.request import file_ids, input_items, validate, without_credentials
 from harnessgateway.errors import Conflict, Invalid, NotFound
@@ -23,19 +33,23 @@ _STREAMED = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}      # a st
 
 
 async def accept(platform: Platform, who: Principal, body: dict[str, Any]) -> Turn:
-    """Queue the turn a valid request asks for; or refuse, naming what is wrong. A request continues from a turn
+    """Queue the turn a valid request asks for; or refuse, naming what is wrong. Its line names an environment, a
+    harness, and a provider the caller may read: running a turn is using them. A request continues from a turn
     that has ended and left a saved state, whose files fit the environment it now names, in a session the caller
     may change; and the uploaded files it names are ones the caller may read."""
-    org_id = who.org_id
-    resolved = await platform.resources.resolve(org_id, Line.parse(body.get("model")))
+    org_id, line = who.org_id, Line.parse(body.get("model"))
+    for kind in ("environments", "harnesses", *(["providers"] if line.provider != NONE else [])):
+        await permit(platform, who, f"{kind}.read")            # asked before a name is said to be there, or not
+    resolved = await platform.resources.resolve(org_id, line)
     parent, previous = None, body.get("previous_response_id")
     if previous is not None:
+        await permit(platform, who, SESSION_WRITE)             # to continue a session, or to fork one, is to change it
         try:
             parent = await platform.turns.get(org_id, previous)
         except NotFound:
             raise Invalid(f"previous_response_id names no response: {previous}",
                           param="previous_response_id") from None
-        await reaches(platform, who, parent.session_id, to_change=True)
+        await reaches(platform, who, parent.session_id, SESSION_WRITE)
         if not parent.final:
             raise Conflict(f"the session has a turn in progress: {parent.id}")
         if parent.snapshot_id is None:
@@ -50,7 +64,7 @@ async def accept(platform: Platform, who: Principal, body: dict[str, Any]) -> Tu
             file = await platform.files.get(org_id, file_id)
         except NotFound:
             raise Invalid(f"input names a file that does not exist: {file_id}", param="input") from None
-        await theirs(platform, who, file.owner, FILES_READ_ALL)
+        await theirs(platform, who, file.owner, "files.read")
     body, credentials = without_credentials(body, new_placeholder)
     await platform.extensions.before_turn(who, body)
     return await platform.turns.create(who, resolved=resolved, request=body, parent=parent, credentials=credentials)
@@ -91,10 +105,10 @@ def routes(api: Api) -> list[Route]:
             if forget:
                 await platform.forget(who.org_id, turn.id)
 
-    async def reached(request: Request, who: Principal, *, to_change: bool = False) -> Turn:
-        """The response a request names, once its session is shown to be the caller's to reach."""
+    async def reached(request: Request, who: Principal, action: str = SESSION_READ) -> Turn:
+        """The response a request names, once its session is shown to be the caller's to read, or to change."""
         turn = await turns.get(who.org_id, turn_id(request))
-        await reaches(platform, who, turn.session_id, to_change=to_change)
+        await reaches(platform, who, turn.session_id, action)
         return turn
 
     async def retrieve(request: Request, who: Principal) -> Any:
@@ -105,11 +119,11 @@ def routes(api: Api) -> list[Route]:
         return turn.response()
 
     async def cancel(request: Request, who: Principal) -> Any:
-        turn = await reached(request, who, to_change=True)
+        turn = await reached(request, who, SESSION_WRITE)
         return (await turns.cancel(who.org_id, turn.id, by=who.subject)).response()
 
     async def delete(request: Request, who: Principal) -> Any:
-        turn = await reached(request, who, to_change=True)
+        turn = await reached(request, who, SESSION_WRITE)
         await turns.delete(who.org_id, turn.id, by=who.subject)
         return {"id": request.path_params["id"], "object": "response", "deleted": True}
 
@@ -119,8 +133,12 @@ def routes(api: Api) -> list[Route]:
 
     return [
         api.route("/v1/responses", "POST", "responses.write", create),
+        api.refuses("/v1/responses/input_tokens", "POST", "counting a request's input tokens is not supported: a "
+                    "harness counts its own, and a response's usage reports them"),
+        api.refuses("/v1/responses/compact", "POST", "compacting a conversation is not supported: a harness keeps "
+                    "its own memory of a session, and compacts it itself"),
         api.route("/v1/responses/{id}", "GET", "responses.read", retrieve),
-        api.route("/v1/responses/{id}", "DELETE", "responses.write", delete),
+        api.route("/v1/responses/{id}", "DELETE", "responses.delete", delete),
         api.route("/v1/responses/{id}/cancel", "POST", "responses.write", cancel),
         api.route("/v1/responses/{id}/input_items", "GET", "responses.read", inputs),
     ]
