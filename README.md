@@ -19,7 +19,7 @@ console for it: a client of that API, which nothing in the API needs.
 The image is the whole distribution. A host needs Docker with Compose v2, and nothing from this repository:
 
 ```sh
-image=ghcr.io/harnessgateway/harnessgateway:2.0.0
+image=ghcr.io/harnessgateway/harnessgateway:2.0.1
 docker run --rm "$image" harnessgateway compose > compose.yaml    # how it is started, for this version
 docker run --rm "$image" harnessgateway secrets > .env            # once: the installation's secrets. Keep it
 docker compose up --detach --wait                                  # the database, the platform, the egress proxy

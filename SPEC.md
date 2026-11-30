@@ -4,7 +4,7 @@ This page is everything needed to build the platform with no other context. It s
 promises, how each part works, which file holds which part, and in what order to build them. Where this page and
 the code disagree, this page is right and the code is a bug.
 
-It is version **2.0.0** of the open-source, self-hosted community edition, whose installations are upgraded in
+It is version **2.0.1** of the open-source, self-hosted community edition, whose installations are upgraded in
 place since 2.0.0 (section 14.3). It is also the bottom of three layers, each a container image built on the one
 below it and each a package the core loads (section 15):
 
@@ -686,7 +686,7 @@ edition's image sets both to its own. Nothing outside an image has to name its e
 The image is the whole distribution. A host needs Docker with Compose v2, and nothing from the repository:
 
 ```sh
-image=ghcr.io/harnessgateway/harnessgateway:2.0.0
+image=ghcr.io/harnessgateway/harnessgateway:2.0.1
 docker run --rm "$image" harnessgateway compose > compose.yaml    # how it is started, for this version
 docker run --rm "$image" harnessgateway secrets > .env            # once: the installation's secrets. Keep it
 docker compose up --detach --wait                                  # the database, the platform, the egress proxy
