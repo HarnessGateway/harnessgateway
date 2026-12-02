@@ -11,10 +11,11 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from harnessgateway.domain.sealing import KeySealer, Sealer, TurnSealer, key_from
+from harnessgateway.domain.sealing import KeySealer, Sealer, TurnSealer, for_the_runner, key_from
 from harnessgateway.settings import SettingsError
 from harnessgateway.store.db import Database
 
+AUTHORITY = "authority"                        # the installation's certificate authority: a turn's secret too
 PUBLIC, PRIVATE = "turn-public", "turn-private"
 RUNTIME = "runtime"                            # what the runner says of itself: its driver, and its isolation
 _WAIT_S = 120.0                                # how long a process that only seals waits for the runner's pair
@@ -42,6 +43,15 @@ class Once:
             await self._db.run(None, "INSERT INTO platform (name, value) VALUES (%s, %s) ON CONFLICT DO NOTHING",
                                [name, Jsonb(sealed)])
         return json.loads(sealer.open(await self.said(name), "platform", name))
+
+    async def resealed(self, name: str, sealer: TurnSealer) -> bool:
+        """Seal again, for the runner, what is kept sealed under `name` by the installation's own key, as it was
+        before 3.0. Whether anything was. From then on only the runner opens it."""
+        kept = await self.said(name)
+        if kept is None or for_the_runner(kept):
+            return False
+        await self.say(name, sealer.seal(sealer.open(kept, "platform", name), "platform", name))
+        return True
 
     async def turn_sealer(self, own: Sealer, proxy_key: str | None) -> TurnSealer:
         """The sealer of a turn's secrets, for this process. The runner, which holds the proxy's key, makes the

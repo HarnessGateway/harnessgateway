@@ -18,7 +18,7 @@ from harnessgateway.store.db import Database
 from harnessgateway.store.files import Files
 from harnessgateway.store.grants import Grants
 from harnessgateway.store.keys import Keys
-from harnessgateway.store.once import Once
+from harnessgateway.store.once import AUTHORITY, Once
 from harnessgateway.store.orgs import Orgs
 from harnessgateway.store.resources import Resources
 from harnessgateway.store.rounds import Rounds
@@ -101,7 +101,7 @@ class Platform:
     async def authority(self) -> tuple[str, str]:
         """The installation's certificate authority: its certificate and its private key, as PEM. It is one of a
         turn's secrets: the runner alone is given it."""
-        certificate, key = await self.once.kept("authority", lambda: list(new_authority()), self.turn_sealer)
+        certificate, key = await self.once.kept(AUTHORITY, lambda: list(new_authority()), self.turn_sealer)
         return certificate, key
 
     async def announce(self, name: str, org_id: str, **about: Any) -> None:

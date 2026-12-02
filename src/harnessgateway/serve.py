@@ -28,7 +28,7 @@ from harnessgateway.runner.housekeeping import housekeeping
 from harnessgateway.runner.runner import Runner
 from harnessgateway.settings import Settings, SettingsError
 from harnessgateway.store.db import CORE, SCHEMA, Database
-from harnessgateway.store.once import RUNTIME, Once
+from harnessgateway.store.once import AUTHORITY, RUNTIME, Once
 
 log = logging.getLogger(__name__)
 INCOMING = "blobs/.incoming"                   # on the data volume: where the API takes an upload in
@@ -129,11 +129,12 @@ async def starting(platform: Platform) -> None:
                     "trusted code only. Install gVisor (runsc) to isolate them.")
     await platform.once.say(RUNTIME, {"driver": platform.driver.name, "isolation": isolation})
     await asyncio.to_thread((platform.settings.data / INCOMING).mkdir, parents=True, exist_ok=True)
+    again = int(await platform.once.resealed(AUTHORITY, platform.turn_sealer))
     certificate, _ = await platform.authority()
     await platform.driver.fill(GIVEN_FOLDER, given(certificate))
     for org_id in await platform.orgs.all():       # the packages that ship follow the platform: each is this version's
         await defaults.packages(platform, org_id, by=PLATFORM)
-    if again := await platform.resources.reseal():
+    if again := again + await platform.resources.reseal():
         log.info("%d secrets sealed before 3.0 are now sealed for the runner, each to where it goes", again)
     for folder in LEGACY_FOLDERS:
         await platform.driver.remove(folder)

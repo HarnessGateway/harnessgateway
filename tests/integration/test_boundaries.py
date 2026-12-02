@@ -123,6 +123,14 @@ async def test_what_was_sealed_before_is_sealed_again_for_the_runner_when_it_sta
     assert for_the_runner(again) and await platform.resources.secrets(ORG, "providers", "old") == {"key": "sk-before"}
     with pytest.raises(ValueError):                            # and now sealed to where it goes, as every secret is
         platform.turn_sealer.open(again, ORG, "providers", "old", "key")
+    # The installation's authority is a turn's secret too: one that 2.x made is sealed again, and the API cannot open it.
+    made = '["a certificate", "its private key"]'
+    await platform.once.say("authority", KeySealer(platform.settings.secret_key).seal(made, "platform", "authority"))
+    assert await platform.authority() == ("a certificate", "its private key")                                # still opened, by the runner
+    assert await platform.once.resealed("authority", platform.turn_sealer) and not await platform.once.resealed("authority", platform.turn_sealer)
+    assert for_the_runner(await platform.once.said("authority")) and await platform.authority() == ("a certificate", "its private key")
+    with pytest.raises(ValueError):
+        KeySealer(platform.settings.secret_key).open(await platform.once.said("authority"), "platform", "authority")
 
 
 async def test_every_check_names_what_is_done_and_what_it_is_done_to_and_a_list_holds_only_what_passes(db: Database, tmp_path: Path):
