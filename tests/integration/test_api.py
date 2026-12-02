@@ -60,7 +60,7 @@ async def test_definitions_are_made_read_replaced_and_deleted(http: httpx.AsyncC
     assert read_archive(exported.content).digest == added.json()["digest"] and "echo.tar.gz" in exported.headers["content-disposition"]
     assert (await http.put("/v1/harnesses/echo", content=b"\x1f\x8bnot an archive")).status_code == 400
     made = await http.put("/v1/environments/default", json={"image": "node:22", "harnesses": ["echo"]})
-    assert made.json()["network"] == {"mode": "limited", "allow": [], "deny": [], "package_managers": True}
+    assert made.json()["network"] == {"mode": "limited", "allow": [], "deny": [], "package_managers": False}      # nothing, until named
     assert (await http.put("/v1/environments/default", json={"image": "node:22", "cpu": 1})).json()["error"]["param"] == "cpu"
     provider = await http.put("/v1/providers/deepseek", json={"apis": {"openai-responses": "https://api.deepseek.com/v1"}, "key": "sk-real"})
     assert provider.json()["secrets_set"] == ["key"] and "sk-real" not in provider.text

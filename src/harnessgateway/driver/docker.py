@@ -151,10 +151,10 @@ class DockerDriver:
         return "gvisor" if await self._isolating_runtime() == "runsc" else "none"
 
     async def image_id(self, ref: str) -> str:
-        code, output = await self._docker("image", "inspect", "--format", "{{.Id}}", ref)
-        if code != 0:
-            await self._checked("pull", "--quiet", ref)
-            output = await self._checked("image", "inspect", "--format", "{{.Id}}", ref)
+        code, output = await self._docker("image", "inspect", "--format", "{{.Id}}", "--", ref)    # a reference, and
+        if code != 0:                                                                              # never an option
+            await self._checked("pull", "--quiet", "--", ref)
+            output = await self._checked("image", "inspect", "--format", "{{.Id}}", "--", ref)
         return output
 
     async def _proxy_container(self) -> str:

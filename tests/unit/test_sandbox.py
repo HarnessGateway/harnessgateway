@@ -58,9 +58,9 @@ def test_a_turns_plan_gives_the_sandbox_its_folders_its_variables_and_placeholde
 
 
 def test_an_environment_decides_what_a_turn_may_reach_and_a_package_decides_nothing():
-    limited = turn_policy(resolved(network={"allow": ["api.github.com"]}))
+    limited = turn_policy(resolved(network={"allow": ["api.github.com"], "package_managers": True}))
     assert limited.mode == "limited" and {"api.example.com:8443", "chat.example.com", "api.github.com", "db.example.com", "pypi.org"} <= set(limited.allow)
-    bare = turn_policy(resolved(network={"package_managers": False}))
+    bare = turn_policy(resolved())                 # as an environment begins: nothing but what it must reach
     assert set(bare.allow) == {"api.example.com:8443", "chat.example.com", "db.example.com"}
     closed = turn_policy(resolved(network={"mode": "closed"}))
     assert (closed.mode, closed.allow) == ("closed", ("api.example.com:8443", "chat.example.com"))            # its provider, and nothing else

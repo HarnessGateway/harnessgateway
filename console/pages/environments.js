@@ -14,7 +14,7 @@ import { again } from "../lib/route.js";
 
 const TABS = ["General", "Resources", "Network", "Variables", "Secrets", "Scripts", "Harnesses"];
 const BLANK = { image: "", harnesses: [], cpus: 2, memory_mb: 4096, pids: 512, tmp_mb: 1024, disk_mb: 10240, timeout_s: 1800,
-                network: { mode: "limited", allow: [], deny: [], package_managers: true }, variables: {}, secrets: {}, scripts: { startup: "" } };
+                network: { mode: "limited", allow: [], deny: [], package_managers: false }, variables: {}, secrets: {}, scripts: { startup: "" } };
 const at = name => `/v1/environments/${encodeURIComponent(name)}`;
 const page = (name, tab = "") => `#/environments/${encodeURIComponent(name)}${tab && `/${tab.toLowerCase()}`}`;
 const copy = value => JSON.parse(JSON.stringify(value));

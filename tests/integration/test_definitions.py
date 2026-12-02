@@ -32,6 +32,8 @@ async def test_a_secret_is_sealed_kept_when_not_sent_and_never_shown(platform: P
     ("providers", "p", {"apis": {"anthropic": "ftp://a.example.com"}}, "apis.anthropic"),
     ("providers", "p", {"apis": {}}, "apis"),
     ("environments", "e", {"harnesses": []}, "image"),
+    ("environments", "e", {"image": "--help"}, "image"), ("environments", "e", {"image": "-f={{.Config.Env}}"}, "image"),
+    ("environments", "e", {"image": "node:22 --privileged"}, "image"),
     ("environments", "e", {"image": "x", "harnesses": ["ghost"]}, "harnesses"),
     ("environments", "e", {"image": "x", "memory_mb": "4096"}, "memory_mb"),
     ("environments", "e", {"image": "x", "variables": {"HG_TURN": "x"}}, ""),
