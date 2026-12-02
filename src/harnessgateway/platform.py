@@ -66,7 +66,8 @@ class Platform:
             raise SettingsError(f"HG_BLOBS names a {scheme}:// store, and no extension provides one")
         blobs: BlobStore = stores[scheme](settings.blobs) if separator else DirectoryBlobs(Path(settings.blobs))
         drivers = extensions.drivers(
-            {"docker": lambda s: DockerDriver(namespace=s.namespace, data=s.data, runtime=s.runtime)})
+            {"docker": lambda s: DockerDriver(namespace=s.namespace, data=s.data, runtime=s.runtime,
+                                              subnet=s.sandbox_subnet)})
         if driver is None:
             if settings.driver not in drivers:
                 raise SettingsError(f"HG_DRIVER is one of {', '.join(sorted(drivers))}: {settings.driver!r}")

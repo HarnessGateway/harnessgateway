@@ -79,7 +79,9 @@ def test_a_sealed_value_opens_only_where_it_belongs_and_settings_are_checked_whe
     settings = Settings.from_env({**good, "HG_EXTENSIONS": "a:B, c:D"})
     assert (settings.namespace, settings.port, settings.blobs, settings.extensions) == ("hg", 8000, "/data/blobs", ("a:B", "c:D"))
     assert Settings.from_env({**good, "HG_SECRET_KEY": ""}).secret_key is None       # an extension's sealer may stand in for it
+    assert settings.sandbox_subnet == "198.18.0.0/16" and Settings.from_env({**good, "HG_SANDBOX_SUBNET": "10.9.0.0/20"}).sandbox_subnet == "10.9.0.0/20"
     for wrong, why in (({"HG_SECRET_KEY": "short"}, "32 random bytes"), ({"HG_PORT": "0"}, "HG_PORT"), ({"HG_RUNTIME": "kata"}, "HG_RUNTIME"),
+                       ({"HG_SANDBOX_SUBNET": "10.9.8.0/28"}, "HG_SANDBOX_SUBNET"), ({"HG_SANDBOX_SUBNET": "nonsense"}, "HG_SANDBOX_SUBNET"),
                        ({"HG_DATABASE_URL": ""}, "HG_DATABASE_URL is required")):
         with pytest.raises(SettingsError, match=why):
             Settings.from_env({**good, **wrong})

@@ -5,7 +5,7 @@ from harnessgateway.domain.resolve import resolve
 from harnessgateway.domain.resources import Environment, Harness, Provider
 from harnessgateway.domain.sandbox import bind_secrets, install_plan, install_policy, turn_plan, turn_policy
 from harnessgateway.driver.base import Measured
-from harnessgateway.driver.docker import Lines, command
+from harnessgateway.driver.docker import Lines, command, own_subnets
 from harnessgateway.driver.meter import with_sample
 
 HOW = {"name": "hg-sess_1", "volume": "hg-data", "network": "hg-sandbox"}
@@ -96,3 +96,10 @@ def test_output_is_split_into_lines_and_what_a_container_used_is_read_from_its_s
     once = with_sample(Measured(), sample, 2.0)
     assert once == Measured(cpu_seconds=1.5, memory_byte_seconds=400.0)
     assert with_sample(once, {"cpu_stats": {"cpu_usage": {"total_usage": 1_000_000_000}}}, 1.0) == once and with_sample(once, {}, 1.0) == once
+
+
+def test_a_sandboxes_own_network_is_cut_from_the_pool_at_a_place_its_name_decides():
+    first, other = own_subnets("198.18.0.0/16", "sess_1"), own_subnets("198.18.0.0/16", "sess_2")
+    assert first == own_subnets("198.18.0.0/16", "sess_1") and first[0] != other[0]       # the same each time, and seldom shared
+    assert len(first) == len(set(first)) == 256 and all(each.endswith("/29") and each.startswith("198.18.") for each in first)
+    assert len(own_subnets("10.9.8.0/24", "sess_1")) == 32                                # a small pool is tried whole

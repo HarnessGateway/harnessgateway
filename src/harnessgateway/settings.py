@@ -3,6 +3,7 @@ when the process starts, so a wrong setting stops it then and not in the middle 
 
 import base64
 import binascii
+import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,7 @@ class Settings:
     namespace: str                             # names everything this installation makes on its host
     driver: str                                # which driver runs sandboxes
     runtime: str                               # the Docker driver's: auto | runsc | runc
+    sandbox_subnet: str                        # the Docker driver's: what its sandboxes' own networks are cut from
     port: int
     internal_port: int
     max_turns: int                             # how many turns one process runs at once
@@ -71,10 +73,19 @@ class Settings:
         if console not in ("on", "off"):
             raise SettingsError(f"HG_CONSOLE is on or off: {console!r}")
         data = Path(_text(env, "HG_DATA", "/data"))
+        subnet = _text(env, "HG_SANDBOX_SUBNET", "198.18.0.0/16")
+        try:
+            fits = ipaddress.ip_network(subnet).version == 4 and ipaddress.ip_network(subnet).prefixlen <= 24
+        except ValueError:
+            fits = False
+        if not fits:
+            raise SettingsError(f"HG_SANDBOX_SUBNET is an IPv4 network of at least 256 addresses, such as "
+                                f"198.18.0.0/16: {subnet!r}")
         return cls(
             database_url=_text(env, "HG_DATABASE_URL"), secret_key=key, proxy_key=_text(env, "HG_PROXY_KEY"),
             data=data, blobs=_text(env, "HG_BLOBS", str(data / "blobs")), namespace=_text(env, "HG_NAMESPACE", "hg"),
-            driver=_text(env, "HG_DRIVER", "docker"), runtime=runtime, port=_number(env, "HG_PORT", 8000),
+            driver=_text(env, "HG_DRIVER", "docker"), runtime=runtime, sandbox_subnet=subnet,
+            port=_number(env, "HG_PORT", 8000),
             internal_port=_number(env, "HG_INTERNAL_PORT", 8001), max_turns=_number(env, "HG_MAX_TURNS", 8),
             idle_s=_number(env, "HG_IDLE_S", 3600), extensions=_listed(env, "HG_EXTENSIONS"),
             console=console == "on")

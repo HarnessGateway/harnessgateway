@@ -1,14 +1,19 @@
 """The Docker driver: sandboxes are containers on this host, started with the docker CLI, and their folders are
 sub-folders of one data volume, which no sandbox is ever given whole.
 
-Every hardening flag is on every sandbox's command line, and none of them is optional.
+Every hardening flag is on every sandbox's command line, and none of them is optional. A sandbox that has a
+network has one of its own: an internal network made for it, whose only other member is the egress proxy. Two
+sandboxes are never on one network, so neither can reach the other, whatever either listens on.
 """
 
 import asyncio
+import hashlib
+import ipaddress
 import json
 import time
 from asyncio.subprocess import PIPE, STDOUT
 from collections.abc import AsyncIterator, Collection, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 from harnessgateway.domain.contract import PROXY_HOST, SANDBOX_UID
@@ -21,7 +26,18 @@ from harnessgateway.driver.meter import Meter
 
 FOLDERS = "folders"                            # where on the data volume sandboxes' folders are kept
 _NEVER_STARTED = "0001-01-01T00:00:00Z"        # what Docker reports as the start of a container that never ran
-_PROXY_ADDRESS_S = 5.0                         # how long the proxy's address is believed: a restarted one moved
+_PROXY_S = 5.0                                 # how long the proxy's container is believed: a restarted one moved
+_OWN_PREFIX = 29                               # a sandbox's own network: its gateway, the proxy, itself, and room
+_TRIES = 256                                   # how many of those are tried before saying there is no room
+_LEFT_AFTER_S = 600                            # how old a network with no sandbox is before a dead runner left it
+
+
+def own_subnets(pool: str, name: str) -> list[str]:
+    """The networks a sandbox of this name may be given, of those the pool is cut into, in the order they are
+    tried: from a place its name decides, so that two sandboxes seldom ask for the same one."""
+    cut = list(ipaddress.ip_network(pool).subnets(new_prefix=_OWN_PREFIX))
+    first = int(hashlib.sha256(name.encode()).hexdigest(), 16) % len(cut)
+    return [str(cut[(first + step) % len(cut)]) for step in range(min(_TRIES, len(cut)))]
 
 
 def command(plan: SandboxPlan, *, name: str, volume: str, network: str, runtime: str | None = None,
@@ -93,15 +109,17 @@ async def _pump(stream: asyncio.StreamReader, on_line: OnLine) -> None:
 class DockerDriver:
     name = "docker"
 
-    def __init__(self, *, namespace: str, data: Path, runtime: str = "auto") -> None:
-        self._namespace = namespace                # names every container it makes
+    def __init__(self, *, namespace: str, data: Path, runtime: str = "auto", subnet: str = "198.18.0.0/16") -> None:
+        self._namespace = namespace                # names every container and network it makes
         self._volume = f"{namespace}-data"         # the data volume, as Docker knows it
-        self._network = f"{namespace}-sandbox"     # internal: its only other member is the egress proxy
+        self._network = f"{namespace}-sandbox"     # where the egress proxy is found: no sandbox is ever on it
+        self._subnet = subnet                      # what each sandbox's own network is cut from
         self._folders = LocalFolders(data / FOLDERS)
         self._runtime_setting = runtime
         self._runtime: str | None = None
         self._runtime_known = False
-        self._proxy: tuple[float, str | None] = (0.0, None)      # until when its address is believed, and the address
+        self._proxy: tuple[float, str | None] = (0.0, None)      # until when it is believed, and the proxy's container
+        self._tidied = False
 
     async def _docker(self, *args: str) -> tuple[int, str]:
         process = await asyncio.create_subprocess_exec("docker", *args, stdout=PIPE, stderr=STDOUT)
@@ -135,22 +153,68 @@ class DockerDriver:
             output = await self._checked("image", "inspect", "--format", "{{.Id}}", ref)
         return output
 
-    async def _proxy_address(self) -> str | None:
-        """The address of the container that answers to the proxy's name on the sandbox network."""
-        if self._proxy[0] > time.monotonic():
-            return self._proxy[1]
-        found = None
-        code, attached = await self._docker("network", "inspect", "--format", "{{json .Containers}}", self._network)
-        for container in (json.loads(attached) if code == 0 else {}):
-            _, networks = await self._docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", container)
+    async def _proxy_container(self) -> str:
+        """The container that answers to the proxy's name. Without it no sandbox is given a network."""
+        if self._proxy[0] <= time.monotonic():
+            found = None
+            code, attached = await self._docker("network", "inspect", "--format", "{{json .Containers}}", self._network)
+            for container in (json.loads(attached) if code == 0 else {}):
+                _, networks = await self._docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", container)
+                try:
+                    here = json.loads(networks).get(self._network) or {}
+                except (ValueError, AttributeError):
+                    continue                                     # it went away meanwhile
+                if PROXY_HOST in (here.get("Aliases") or []) or PROXY_HOST in (here.get("DNSNames") or []):
+                    found = container
+            self._proxy = (time.monotonic() + _PROXY_S, found)
+        if self._proxy[1] is None:
+            raise DriverError("the egress proxy is not running: a sandbox is given no network without it")
+        return self._proxy[1]
+
+    def _own(self, name: str) -> str:
+        return f"{self._namespace}-net-{name}"
+
+    async def _own_network(self, name: str) -> tuple[str, str]:
+        """A network of this sandbox's own, with the proxy on it: its name, and the proxy's address there. It is
+        internal (no way out but the proxy), and it is cut from the pool at the first place that is free."""
+        proxy, network = await self._proxy_container(), self._own(name)
+        await self._drop_network(network)                        # what an earlier sandbox of this name left
+        for subnet in own_subnets(self._subnet, name):
+            code, said = await self._docker("network", "create", "--internal", "--subnet", subnet, "--label",
+                                            f"hg.namespace={self._namespace}", "--label", "hg.sandbox=1", network)
+            if code == 0:
+                address = str(ipaddress.ip_network(subnet)[2])   # the gateway has the first: the proxy takes the next
+                await self._checked("network", "connect", "--ip", address, "--alias", PROXY_HOST, network, proxy)
+                return network, address
+            if "overlap" not in said.lower():
+                raise DriverError(f"docker network create failed: {said[-500:]}")
+        raise DriverError(f"HG_SANDBOX_SUBNET ({self._subnet}) has no room for another sandbox's network")
+
+    async def _drop_network(self, network: str) -> None:
+        """Remove a sandbox's network, and the proxy's place on it. One that is not there is not an error."""
+        with_proxy = self._proxy[1]
+        if with_proxy is not None:
+            await self._docker("network", "disconnect", "--force", network, with_proxy)
+        await self._docker("network", "rm", network)
+
+    async def _tidy(self) -> None:
+        """Remove the networks a runner that died left: those of this installation that are old and have no
+        sandbox. Done once, before this process's first sandbox."""
+        if self._tidied:
+            return
+        self._tidied = True
+        _, listed = await self._docker("network", "ls", "--filter", f"label=hg.namespace={self._namespace}",
+                                       "--filter", "label=hg.sandbox", "--format", "{{.Name}}")
+        for network in listed.split():
+            sandbox = self._container(network.removeprefix(self._own("")))
+            code, made = await self._docker("network", "inspect", "--format", "{{.Created}}", network)
+            running, _ = await self._docker("inspect", "--format", "{{.Id}}", sandbox)
             try:
-                here = json.loads(networks).get(self._network) or {}
-            except (ValueError, AttributeError):
-                continue                                         # it went away meanwhile
-            if PROXY_HOST in (here.get("Aliases") or []) or PROXY_HOST in (here.get("DNSNames") or []):
-                found = str(here["IPAddress"])
-        self._proxy = (time.monotonic() + _PROXY_ADDRESS_S, found)
-        return found
+                age = (datetime.now(UTC) - datetime.fromisoformat(made.split()[0])).total_seconds() if code == 0 else 0
+            except (ValueError, IndexError):
+                age = 0
+            if running != 0 and age > _LEFT_AFTER_S:
+                await self._drop_network(network)
 
     # folders: the work is LocalFolders'
 
@@ -177,10 +241,12 @@ class DockerDriver:
         return f"{self._namespace}-{name}"
 
     async def run(self, plan: SandboxPlan, on_stdout: OnLine, on_stderr: OnLine) -> SandboxExit:
-        name = self._container(plan.name)
-        argv = command(plan, name=name, volume=self._volume, network=self._network,
-                       runtime=await self._isolating_runtime(),
-                       proxy_address=await self._proxy_address() if plan.networked else None)
+        name, network, proxy_address = self._container(plan.name), "none", None
+        if plan.networked:
+            await self._tidy()
+            network, proxy_address = await self._own_network(plan.name)
+        argv = command(plan, name=name, volume=self._volume, network=network, runtime=await self._isolating_runtime(),
+                       proxy_address=proxy_address)
         process = await asyncio.create_subprocess_exec(*argv, stdout=PIPE, stderr=PIPE)
         assert process.stdout is not None and process.stderr is not None
         said: list[str] = []                       # the end of its standard error: when the sandbox never ran, it
@@ -204,10 +270,11 @@ class DockerDriver:
         finally:
             if process.returncode is None:
                 process.kill()
-            await self._docker("rm", "--force", "--volumes", name)
+            await self.discard(plan.name)
 
     async def stop(self, name: str, grace_s: int) -> None:
         await self._docker("stop", "--time", str(grace_s), self._container(name))
 
     async def discard(self, name: str) -> None:
         await self._docker("rm", "--force", "--volumes", self._container(name))
+        await self._drop_network(self._own(name))

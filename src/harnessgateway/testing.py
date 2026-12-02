@@ -59,7 +59,7 @@ class FakeDriver(LocalFolders):
         self.found: list[dict[str, str]] = []      # for each turn's sandbox: the files under /turn, by path
         self.prints = lines(*TEXT, DONE)
         self.writes: dict[str, bytes | int] = {}   # path under /work -> content, or the size of a file of zeros
-        self.installs: dict[str, int] = {}         # path under an install's /harness or /tmp -> the size of a file of zeros
+        self.installs: dict[str, int] = {}         # path under an install's harness/ or tmp/ -> a file of zeros' size
         self.graces: list[int] = []                # how long each stop gave
         self.remembers: dict[str, bytes] = {}      # path under /mind -> content
         self.exit, self.install_exit = SandboxExit(True, 0), SandboxExit(True, 0)
