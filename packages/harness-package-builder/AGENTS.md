@@ -98,7 +98,8 @@ generated from the OpenAI SDK the platform is pinned to. They are updated with t
 last, once, how the turn ended. That last line is `response.completed`, `response.incomplete`, or
 `response.failed`, and its `response` holds only what a package knows: `usage`, and `error` or
 `incomplete_details`. Standard error is the turn's log. Every line is checked against the schema, and the first
-wrong one fails the turn.
+wrong one fails the turn. A line is at most 16 MiB, and everything one turn prints at most 32 MiB: past that the
+platform stops the turn as `too_much_output`, and keeps what it had said.
 
 A field, an item, or an event that is not in those three files does not exist.
 

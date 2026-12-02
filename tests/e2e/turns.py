@@ -199,7 +199,7 @@ deltas = [stamp for kind, stamp in zip(kinds, stamps, strict=True) if kind == "r
 check("a stream gives events as they happen", kinds[0] == "response.created" and kinds[-1] == "response.completed"
       and len(deltas) == 3 and deltas[-1] - deltas[0] > 1.5, f"{len(kinds)} events, text over {deltas[-1] - deltas[0]:.1f} s")
 i = turn("live/shell/none/none", "echo started > partial.txt; echo begun; sleep 120", background=True)
-time.sleep(6)
+first_said(i["id"])                                # it is cancelled once it has begun, however long its sandbox took to start
 call("POST", f"/v1/responses/{i['id']}/cancel")
 i = wait(i["id"])
 check("a cancelled turn stops and keeps what it did", i["status"] == "cancelled" and content(i, "/work/partial.txt") == b"started\n", i["status"])
