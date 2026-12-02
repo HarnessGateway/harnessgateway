@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from harnessgateway.domain.egress import EgressPolicy
+from harnessgateway.domain.permission import On
 from harnessgateway.domain.principal import Principal
 from harnessgateway.driver.base import Driver
 from harnessgateway.extensions import Extension, Extensions
@@ -31,8 +32,8 @@ class Named(Extension):
         self.asked.append("authenticate")
         return Principal("org", self._knows) if self._knows else None
 
-    async def authorize(self, who: Principal, action: str) -> None:
-        self.asked.append(action)
+    async def authorize(self, who: Principal, action: str, on: On) -> None:
+        self.asked.append(f"{action} on {on.kind}/{on.name}")
 
 
 @pytest.mark.parametrize(("names", "why"), [(("",), "an extension's name is 1 to 63 characters"), (("Not A Name",), "an extension's name"),
@@ -65,7 +66,7 @@ async def test_the_first_extension_that_knows_the_caller_answers_and_every_one_i
     chain = Extensions([first, second, third])
     assert await chain.authenticate(None) == Principal("org", "pat")
     assert (first.asked, second.asked, third.asked) == (["authenticate"], ["authenticate"], [])       # the third is never asked
-    await chain.authorize(Principal("org", "pat"), "keys.write")
-    assert [each.asked[-1] for each in (first, second, third)] == ["keys.write"] * 3
+    await chain.authorize(Principal("org", "pat"), "environments.read", On("environments", "prod"))
+    assert [each.asked[-1] for each in (first, second, third)] == ["environments.read on environments/prod"] * 3      # and of what
     assert await Extensions([first]).authenticate(None) is None                                        # then an API key is asked for
     assert await Extensions().egress("org", EgressPolicy("open")) == EgressPolicy("open")              # the core alone: as it is

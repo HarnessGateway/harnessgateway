@@ -21,6 +21,9 @@ VALUE_MAX = 16_384                             # the longest a variable or a sec
 _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 _SECRET = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 _SAID = {"extra_forbidden": "is not a known field", "missing": "is required"}
+# An image reference: a registry, a name, a tag, a digest. It begins as a name does, never as an option to whatever is
+# handed it does.
+_IMAGE = r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$"
 
 
 class Definition(BaseModel):
@@ -43,6 +46,11 @@ class Definition(BaseModel):
 
     def secret_names(self) -> tuple[str, ...]:
         """The names its secret values are kept under."""
+        return ()
+
+    def goes(self, secret: str) -> tuple[str, ...]:
+        """Where a secret of its may be sent, written one way. It is part of the place the secret is sealed to:
+        a secret whose definition was changed to send it somewhere else does not open, and is asked for again."""
         return ()
 
 
@@ -79,17 +87,25 @@ class Provider(Definition):
         url = urlsplit(self.apis[api])     # type: ignore[index]  # `api` is one of its keys
         return str(HostEntry(str(url.hostname), url.port))
 
+    def over_tls(self, api: str) -> bool:
+        """Whether `api` is served over TLS: how its key may be sent there, and the only way it is."""
+        return urlsplit(self.apis[api]).scheme == "https"     # type: ignore[index]
+
     def secret_names(self) -> tuple[str, ...]:
         return ("key",)
 
+    def goes(self, secret: str) -> tuple[str, ...]:
+        return tuple(sorted({f"{'https' if self.over_tls(api) else 'http'}://{self.host(api)}" for api in self.apis}))
+
 
 class Network(Definition):
-    """What a sandbox may reach. `limited` is what `allow` lists and, unless it says not, the package managers."""
+    """What a sandbox may reach. Nothing, until something is named: `limited` is what `allow` lists, and the
+    package managers when it says so. `open`, which is any public host, is a choice someone makes."""
 
     mode: Literal["closed", "limited", "open"] = "limited"
     allow: Hosts = ()
     deny: Hosts = ()
-    package_managers: bool = True
+    package_managers: bool = False
 
     @model_validator(mode="after")
     def _lists_fit_the_mode(self) -> Self:
@@ -118,7 +134,7 @@ class Environment(Definition):
     """Where turns run: an image, the limits of one sandbox, what it may reach and is given, and the harnesses
     a request may name with it."""
 
-    image: Annotated[str, Field(min_length=1, max_length=500, pattern=r"^\S+$")]
+    image: Annotated[str, Field(min_length=1, max_length=500, pattern=_IMAGE)]
     harnesses: Annotated[tuple[str, ...], Field(max_length=256)] = ()
     cpus: Annotated[float, Field(ge=0.25, le=64)] = 2
     memory_mb: Annotated[int, Field(ge=256, le=262_144)] = 4096
@@ -145,6 +161,9 @@ class Environment(Definition):
 
     def secret_names(self) -> tuple[str, ...]:
         return tuple(self.secrets)
+
+    def goes(self, secret: str) -> tuple[str, ...]:
+        return tuple(sorted(f"https://{host}" for host in self.secrets[secret].hosts))
 
 
 class Harness(Definition):

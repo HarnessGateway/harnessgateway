@@ -27,10 +27,13 @@
 - **What an extension imports is `harnessgateway.edition`.** Moving or renaming anything it names is a change every
   edition must follow: say so in the changelog.
 - **No secret** in any file, log, test, commit or error message.
-- **Installations are updated in place.** From any 2.x to a later one, with their data, by the two commands of an
-  update. A version that asks more of whoever runs the platform is a new major version, and its changelog entry
-  says what. There is no dead code: change the thing and everything that used it.
-- **The schema** is the numbered files in `store/schema/`. A released file is never edited: a change is a new file.
+- **No backward compatibility.** A major version is installed fresh: no schema file alters an earlier major
+  version's tables, nothing reads what it stored another way, and no name or setting it had is still taken. Within
+  a major version an installation is updated in place, from any 3.x to a later one, with its data, by the two
+  commands of an update. A version that asks more of whoever runs the platform is a new major version, and its
+  changelog entry says what. There is no dead code: change the thing and everything that used it.
+- **The schema** is the numbered files in `store/schema/`. Within a major version a released file is never edited:
+  a change is a new file. A major version begins again with one file.
 - **Comments** say what a thing is and why, in plain sentences. The code says how.
 
 ## Working on it

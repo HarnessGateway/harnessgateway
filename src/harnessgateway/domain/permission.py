@@ -9,6 +9,7 @@ everything. There is no pattern that denies."""
 
 import re
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 
 from harnessgateway.errors import Invalid
 
@@ -19,6 +20,17 @@ _ALL = ":all"                                  # the scope of what is everyone's
 _NOUN, _VERB = r"[a-z][a-z0-9_]*", "|".join(VERBS)
 _ACTION = re.compile(rf"{_NOUN}\.(?:{_VERB})(?:{_ALL})?")
 _PATTERN = re.compile(rf"(?:\*|{_NOUN})\.(?:\*|{_VERB})(?:{_ALL})?")
+
+
+@dataclass(frozen=True)
+class On:
+    """What an action is done to: the kind of thing, which one, and whose it is. Every check is made of an action
+    on one of these, so whoever decides (a key's scopes, an edition's roles, an edition's own grouping of what an
+    organization has) is told exactly what is asked about."""
+
+    kind: str                                  # what kind of thing: environments, sessions, files, keys, …
+    name: str = ""                             # its name, or its id; empty: the kind as a whole (a list, a new one)
+    owner: str | None = None                   # who made it, for what is someone's; None: it is the organization's
 
 
 def is_action(value: object) -> bool:

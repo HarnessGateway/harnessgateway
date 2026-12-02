@@ -14,7 +14,7 @@ import { again } from "../lib/route.js";
 
 const TABS = ["General", "Resources", "Network", "Variables", "Secrets", "Scripts", "Harnesses"];
 const BLANK = { image: "", harnesses: [], cpus: 2, memory_mb: 4096, pids: 512, tmp_mb: 1024, disk_mb: 10240, timeout_s: 1800,
-                network: { mode: "limited", allow: [], deny: [], package_managers: true }, variables: {}, secrets: {}, scripts: { startup: "" } };
+                network: { mode: "limited", allow: [], deny: [], package_managers: false }, variables: {}, secrets: {}, scripts: { startup: "" } };
 const at = name => `/v1/environments/${encodeURIComponent(name)}`;
 const page = (name, tab = "") => `#/environments/${encodeURIComponent(name)}${tab && `/${tab.toLowerCase()}`}`;
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -80,7 +80,7 @@ const PARTS = {
       list => { working.variables = Object.fromEntries(list.filter(row => (row.name || "").trim()).map(row => [row.name.trim(), row.value || ""])); changed(); }, "Add variable")],
 
   secrets: (draft, { changed }) => [
-    h("p", { class: "muted" }, "A secret's value never enters a sandbox. The sandbox holds a placeholder, and the egress proxy puts the value into requests to the hosts named here, and nowhere else. With a header, it is set as that header on every request to those hosts."),
+    h("p", { class: "muted" }, "A secret's value never enters a sandbox. The sandbox holds a placeholder, and the egress proxy puts the value into requests to the hosts named here, over TLS, and nowhere else. It is sealed to those hosts: changing them asks for the value again. With a header, it is set as that header on every request to those hosts."),
     rows([{ key: "name", title: "Name", placeholder: "GITHUB_TOKEN", fixed: true }, { key: "hosts", title: "Hosts it may go to", placeholder: "api.github.com" },
           { key: "header", title: "Header (optional)", placeholder: "Authorization" }, { key: "prefix", title: "Prefix", placeholder: "Bearer " },
           { key: "value", title: "Value", type: "password", placeholder: row => row.kept ? "Set. Leave empty to keep it" : "Write-only" }],

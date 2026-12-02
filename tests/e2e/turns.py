@@ -51,6 +51,16 @@ def check(name, passed, detail=""):
     print(("PASS  " if passed else "FAIL  ") + name + (f"   {detail}" if detail else ""), flush=True)
 
 
+def first_said(response_id, seconds=30):
+    """The first words a running turn printed, read from its stream while it runs."""
+    request = urllib.request.Request(URL + f"/v1/responses/{response_id}?stream=true", headers={"Authorization": f"Bearer {KEY}"})
+    with urllib.request.urlopen(request, timeout=seconds) as stream:
+        for line in stream:
+            if line.startswith(b"data: ") and (event := json.loads(line[6:])).get("type") == "response.output_text.delta":
+                return event["delta"]
+    return ""
+
+
 def wait(response_id, seconds=60):
     for _ in range(seconds):
         response = call("GET", f"/v1/responses/{response_id}")[1]
@@ -84,11 +94,12 @@ status, made = call("PUT", "/v1/harnesses/live-other", archive.getvalue())      
 check("a package a user brings becomes a harness", status == 200 and made["name"] == "live-other" and len(made["digest"]) == 64, made.get("digest", made)[:12] if status == 200 else made)
 status, kept = call("PUT", "/v1/harnesses/shell", archive.getvalue())
 check("a package that ships is the platform's, and is not changed in place", status == 400 and "ships with the platform" in kept["error"]["message"], kept["error"]["message"])
-base = {"image": "node:22", "harnesses": ["shell"]}
-for name, more in (("live", {"harnesses": ["shell", "live-other"]}), ("live-py", {"image": "python:3.13-slim"}), ("live-tiny", {"disk_mb": 64}), ("live-quick", {"timeout_s": 5}),
+base = {"image": "node:22", "harnesses": ["shell"], "network": {"package_managers": True}}
+for name, more in (("live", {"harnesses": ["shell", "live-other"]}), ("live-py", {"image": "python:3.13-slim"}), ("live-tiny", {"disk_mb": 64}), ("live-quick", {"timeout_s": 12}),
                    ("live-small", {"image": "python:3.13-slim", "memory_mb": 256, "tmp_mb": 64}), ("live-closed", {"network": {"mode": "closed"}}),
                    ("live-scripted", {"variables": {"TEAM": "demo"}, "scripts": {"startup": "echo \"ready for $TEAM\" > READY.txt"}}),
-                   ("live-broken", {"scripts": {"startup": "echo it broke; exit 3"}})):
+                   ("live-broken", {"scripts": {"startup": "echo it broke; exit 3"}}),
+                   ("live-open", {"network": {"mode": "open", "deny": ["example.com", "1.1.1.1"]}}), ("live-bare", {"network": {}})):
     status, made = call("PUT", f"/v1/environments/{name}", {**base, **more})
     assert status == 200, made
 status, refused = call("PUT", "/v1/environments/none", {"harnesses": ["shell"]})
@@ -143,6 +154,37 @@ check("a secret is a placeholder inside the sandbox and the real value on the wi
       "in-sandbox=hgs_" in said(h) and "strict True" in said(h) and "Bearer real-value-for-httpbin" in said(h) and "Key injected-value" in said(h),
       repr(said(h)[:120]) + turns_of(h)[0]["log"][-200:] if "Bearer real" not in said(h) else "")
 
+# What a sandbox must not be able to do, tried from inside one, as whatever runs there would try it.
+bare = turn("live-bare/shell/none/none", "curl -s -m 8 -o /dev/null -w '%{http_connect} ' https://pypi.org/simple/ https://example.org/; echo")
+check("an environment reaches nothing until a host is named: not even a registry", said(bare).split() == ["403", "403"], repr(said(bare)))
+stolen = turn("live-secret/shell/none/none", "python3 - <<'PY'\n"
+              "import os, urllib.error, urllib.request\ntoken = os.environ['DEMO_TOKEN']\n"
+              "for url, headers in (('http://httpbin.org/get?k=' + token, {}), ('http://httpbin.org/headers', {'Authorization': 'Bearer ' + token}), ('http://httpbin.org/get', {})):\n"
+              "    try:\n        answer = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20)\n        print(answer.status, answer.read().decode()[:400])\n"
+              "    except urllib.error.HTTPError as refused:\n        print(refused.code, refused.read().decode()[:400])\nPY")
+check("a secret leaves only over TLS to its host: a placeholder sent in the clear is refused, and never becomes the secret",
+      said(stolen).count("only to the host it is bound to, over TLS") == 2 and "real-value-for-httpbin" not in said(stolen)
+      and "injected-value" not in said(stolen) and said(stolen).count("\n403 ") + said(stolen).startswith("403 ") == 2
+      and "\n200 " in said(stolen), repr(said(stolen)[:400]))
+around = turn("live-open/shell/none/none", "python3 - <<'PY'\n"
+              "import base64, os, socket\nfrom urllib.parse import urlsplit\n"
+              "proxy = urlsplit(os.environ['HTTP_PROXY']); auth = base64.b64encode(f'{proxy.username}:{proxy.password}'.encode()).decode()\n"
+              "for target in ('example.com:443', 'example.com.:443', 'EXAMPLE.COM.:443', '16843009:443', '0x1.0x1.0x1.0x1:443', '100.64.0.1:80', '100.100.100.200:80', '169.254.169.254:80', 'example.org:443'):\n"
+              "    s = socket.create_connection((proxy.hostname, proxy.port), timeout=20)\n"
+              "    s.sendall(f'CONNECT {target} HTTP/1.1\\r\\nProxy-Authorization: Basic {auth}\\r\\n\\r\\n'.encode())\n"
+              "    print(target, s.recv(200).split(b' ')[1].decode())\nPY")
+check("a host on the deny list is denied however it is written, and only an address the whole internet routes to is reached",
+      said(around).split() == ["example.com:443", "403", "example.com.:443", "403", "EXAMPLE.COM.:443", "403", "16843009:443", "403",
+                               "0x1.0x1.0x1.0x1:443", "403", "100.64.0.1:80", "403", "100.100.100.200:80", "403",
+                               "169.254.169.254:80", "403", "example.org:443", "200"], repr(said(around)))
+listening = turn("live/shell/none/none", "hostname -i; echo secret > notes.txt; timeout 25 python3 -m http.server 9000 --bind 0.0.0.0 >/dev/null 2>&1", background=True)
+there = first_said(listening["id"]).strip()
+neighbour = turn("live/shell/none/none", f"hostname -i; python3 -c \"import socket\ns = socket.socket(); s.settimeout(4)\nprint('reached' if s.connect_ex(('{there}', 9000)) == 0 else 'no-way-there')\"")
+check("each sandbox has a network of its own: one session's sandbox has no way to another's, whatever it listens on",
+      there.count(".") == 3 and said(neighbour).split()[0] != there and "no-way-there" in said(neighbour), repr((there, said(neighbour))))
+loud = turn("live/shell/none/none", "head -c 40000000 /dev/zero | tr '\\0' x | fold -w 100000")
+check("a turn that prints more than a turn may is stopped, and keeps what it had said",
+      reason(loud) == ("failed", "too_much_output") and len(said(loud)) > 1_000_000, (reason(loud), len(said(loud))))
 request = urllib.request.Request(URL + "/v1/responses", headers={"Authorization": f"Bearer {KEY}"}, data=json.dumps(
     {"model": "live/shell/none/none", "input": "for i in 1 2 3; do echo $i; sleep 1; done", "stream": True}).encode())
 kinds, stamps = [], []
@@ -157,7 +199,7 @@ deltas = [stamp for kind, stamp in zip(kinds, stamps, strict=True) if kind == "r
 check("a stream gives events as they happen", kinds[0] == "response.created" and kinds[-1] == "response.completed"
       and len(deltas) == 3 and deltas[-1] - deltas[0] > 1.5, f"{len(kinds)} events, text over {deltas[-1] - deltas[0]:.1f} s")
 i = turn("live/shell/none/none", "echo started > partial.txt; echo begun; sleep 120", background=True)
-time.sleep(6)
+first_said(i["id"])                                # it is cancelled once it has begun, however long its sandbox took to start
 call("POST", f"/v1/responses/{i['id']}/cancel")
 i = wait(i["id"])
 check("a cancelled turn stops and keeps what it did", i["status"] == "cancelled" and content(i, "/work/partial.txt") == b"started\n", i["status"])

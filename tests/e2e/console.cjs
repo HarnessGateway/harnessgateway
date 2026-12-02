@@ -93,6 +93,10 @@ const api = async (method, path, body) => {
     expect(await page.getAttribute(".dialog [name=name]", "readonly") !== null, "an existing provider's name can be typed over");
     await page.click(".dialog button.link");
     expect(await page.locator(".dialog [data-shape]").count() === 2, "a second shape was not added");
+    await page.click(".dialog button.primary");                    // at its usual address, which is another host:
+    await page.waitForSelector(".toast.bad:has-text('send it again')");       // the key is sealed to where it goes
+    errors.splice(errors.findIndex(error => /\b400\b/.test(error)), 1);        // that refusal was asked for: it is no page's error
+    await page.locator(".dialog [data-url]").nth(1).fill("https://api.example.com/v1");      // at the same host, it is kept
     await page.click(".dialog button.primary");
     await page.waitForSelector(`.card:has-text("${PROVIDER}") .line >> nth=1`);
     const stored = await api("GET", `/v1/providers/${PROVIDER}`);
@@ -414,7 +418,9 @@ const api = async (method, path, body) => {
     direct = response.metadata.hg_session;
     made.sessions.add(direct);
     await go("#/chat");
-    expect(await page.locator(".rows a").count() === 2, "the chat lists a session it did not start");
+    await page.waitForSelector(".rows a >> nth=1");               // the list is drawn once the page has read what there is
+    const listed = await page.locator(".rows a").count();
+    expect(listed === 2, `the chat lists a session it did not start: ${listed} chats, ${await page.locator(".rows a").allTextContents()}`);
     await go("#/sessions");
     await page.waitForSelector(`.listing a[href="#/sessions/${direct}"]:has-text("started by you")`);
     await shot("10-sessions");
@@ -479,6 +485,7 @@ const api = async (method, path, body) => {
   // usage
   await check("usage shows processor time, memory, network and storage, for a period", async () => {
     await go("#/usage");
+    await page.waitForSelector(".stat .label >> nth=3");           // drawn once the platform has answered what was used
     expect((await page.locator(".stat .label").allTextContents()).join() === "CPU,Memory,Network,Storage", "the four measures are not shown");
     const all = await page.locator(".stat .value").first().textContent();
     expect(/^[\d.,]+CPU-(seconds|minutes|hours)$/.test(all), `processor time reads "${all}"`);
@@ -532,7 +539,7 @@ const api = async (method, path, body) => {
   });
   await check("a key limited to some actions lists the pages it may read, offers on them only what it may do, and is refused the rest; revoked, it is refused everything", async () => {
     const scopes = ["responses.read", "responses.write", "sessions.read", "sessions.write", "files.read", "files.write", "containers.read",
-      "environments.read", "harnesses.read", "providers.read"];             // someone who chats, and reads what there is to chat with
+      "environments.read", "harnesses.read", "providers.read", "definitions.read"];       // someone who chats, and reads what there is to chat with
     await go("#/keys");
     await page.click(".top button:has-text('New key')");
     expect(await page.locator(".dialog [name=scopes]").count() === 0 && await page.locator(".dialog input[name=scope]").count() > 20,
@@ -561,6 +568,16 @@ const api = async (method, path, body) => {
     expect(await page.locator(".head button:has-text('Delete')").count() === 0, "someone who may not delete sessions is offered to");
     await go("#/usage");                                                  // a page that is not theirs: the first that is, in its place
     await page.waitForSelector(".composer");
+    // Someone who only uses what is built names it in the chat, and is shown nothing of how it is made: not its page, and not what it holds.
+    const using = await api("POST", "/v1/keys", { name: "console-check using key", scopes: scopes.filter(scope => scope !== "definitions.read") });
+    made.keys.push(using.id);
+    await signInAs(using.key);
+    const fewer = await page.locator("#nav a").allTextContents();
+    expect(fewer.join() === "Chat,Harnesses,Sessions", `the sidebar of a key that only uses what is built is ${fewer}`);
+    const named = await (await fetch(`${URL}/v1/environments/${ENVIRONMENT}`, { headers: { Authorization: `Bearer ${using.key}` } })).json();
+    expect(Array.isArray(named.harnesses) && !("image" in named) && !("network" in named) && !("variables" in named), "a key that only names an environment was shown what it holds");
+    expect(await page.locator(".line-bar select >> nth=0").locator("option").count() > 0, "the chat offers no environment to someone who may use one");
+    await signInAs(narrow);
     const asked = await fetch(`${URL}/v1/usage`, { headers: { Authorization: `Bearer ${narrow}` } });
     expect(asked.status === 403 && (await asked.json()).error.message.includes("which does not allow usage.read"), "a limited key did what it is limited away from");
     await signInAs(KEY);

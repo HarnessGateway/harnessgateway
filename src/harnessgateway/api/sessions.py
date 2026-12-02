@@ -1,5 +1,7 @@
 """Sessions, as the requests and responses they are made of: everything needed to draw a session's conversation,
-whichever application held it. A session is its owner's; anyone else reaches it only as `reaches` allows."""
+whichever application held it. A session is its owner's, and anyone else does a thing to it only as they may to
+everyone's. Reading a session is reading that it is there and what it ran on; its turns are its responses, and are
+asked for as reading those."""
 
 from datetime import UTC, datetime
 from typing import Any
@@ -55,7 +57,7 @@ def routes(api: Api) -> list[Route]:
         return _session(await sessions.get(who.org_id, await session_named(platform, who, request.path_params["id"])))
 
     async def turns(request: Request, who: Principal) -> Any:
-        session_id = await session_named(platform, who, request.path_params["id"])
+        session_id = await session_named(platform, who, request.path_params["id"], "responses.read")
         return listing([_turn(turn) for turn in await sessions.turns(who.org_id, session_id)])
 
     async def delete(request: Request, who: Principal) -> Any:
@@ -67,5 +69,5 @@ def routes(api: Api) -> list[Route]:
         api.route("/v1/sessions", "GET", SESSION_READ, page),
         api.route("/v1/sessions/{id}", "GET", SESSION_READ, one),
         api.route("/v1/sessions/{id}", "DELETE", SESSION_DELETE, delete),
-        api.route("/v1/sessions/{id}/turns", "GET", SESSION_READ, turns),
+        api.route("/v1/sessions/{id}/turns", "GET", "responses.read", turns),
     ]

@@ -17,7 +17,7 @@ from harnessgateway.store.db import Connection, Database, Tell
 
 _COLUMNS = "id, name, subject, created_by, hint, scopes, created_at, expires_at, last_used_at, revoked_at"
 HINT = 4                                       # how many of a key's last characters are kept: enough to tell it by
-_LIVE = "revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())"
+LIVE = "revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())"       # a key that is still good
 
 
 @dataclass(frozen=True)
@@ -90,7 +90,7 @@ class Keys:
     async def authenticate(self, text: str) -> Principal | None:
         """Who this key acts as, with the key and what it is limited to; None when it is no key, a revoked one, or
         one past its time."""
-        row = await self._db.one(None, f"UPDATE keys SET last_used_at = now() WHERE hash = %s AND {_LIVE} "
+        row = await self._db.one(None, f"UPDATE keys SET last_used_at = now() WHERE hash = %s AND {LIVE} "
                                        "RETURNING org_id, id, subject, scopes", [fingerprint(text)])
         return Principal(row["org_id"], row["subject"], row["id"], tuple(row["scopes"])) if row else None
 

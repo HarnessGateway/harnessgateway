@@ -3,6 +3,86 @@
 What changed in each version, for someone who runs the platform. A version that asks anything of them beyond the
 two commands of an update is a new major version, and says what.
 
+## 3.0.0
+
+Every boundary is explicit: what a sandbox may reach, what a secret may be sent to, what a caller may do to which
+thing, and what each part of the platform holds. A session carries state from turn to turn, to any environment,
+harness, provider, or model, and never authority: everything a turn may do is granted to that turn alone.
+
+**3.0.0 is installed fresh**: an installation of 2.x is not upgraded, and the platform holds no code for one. Its
+schema is one file again, a turn's secret is sealed one way, and nothing reads what 2.x stored. Three things are
+different for whoever ran 2.x:
+
+1. **On a host without gVisor, `HG_RUNTIME=runc` goes in `.env`** before starting. Sandboxes are isolated from the
+   host's kernel by gVisor, and the platform starts none without it unless the installation says its sandboxes
+   share that kernel. The runner's log says so, and what to install instead.
+2. **`api` is where `serve` was**: `docker compose exec api harnessgateway init`, `docker compose logs api
+   runner`. The Compose file runs three processes.
+3. **A limited key names the new actions.** A session's turns are `responses.read`, its files and its view link
+   `containers.read`, and what a provider or an environment holds `definitions.read`.
+
+`HG_PROXY_KEY` is not free to change once an installation has secrets: with the sealing key, it is what the runner
+opens every one with.
+
+**What a sandbox may reach**
+
+- **A secret leaves only as it was bound.** It is sent to its host over TLS the proxy verified, to the port named
+  or 443, and plainly only for a provider at an `http://` address. A sandbox could ask for
+  `http://host/?k=<placeholder>`, have the real value sent unencrypted, and read it back from a redirect: a
+  placeholder on its way anywhere but its host, over TLS, is now refused, and never becomes its secret.
+- **A host is decided as what it is.** A trailing dot, an IPv4 address written as one number or in hexadecimal, and
+  an IPv4 address inside an IPv6 one are normalized before anything is decided, and a host is decided again as each
+  address it resolves to: the deny list cannot be written around.
+- **Only an address the whole internet routes to is reached.** `100.64.0.0/10` (a carrier's, a cluster's, one
+  cloud's metadata service) and every other range set aside are refused with the private ones.
+- **Each sandbox has a network of its own**, with the proxy and nothing else, cut from `HG_SANDBOX_SUBNET`
+  (`198.18.0.0/16`). One session's sandbox could reach anything another's listened on; it now has no route there. The
+  host has no address on it.
+- **A new environment reaches nothing until a host is named**: `package_managers` is off unless it says so. The
+  `default` environment that ships stays open, for the builder.
+- One sandbox holds at most 256 connections through the proxy at once.
+
+**What a turn may use**
+
+- **A turn prints at most 32 MiB** (contract 5). Past it the turn is stopped as `too_much_output`, and keeps what
+  it had said. Nothing bounded what one turn made the platform hold before.
+- **An install has a turn's limits**: its folder and its `/tmp` together are measured against its environment's
+  disk limit, and its `/tmp` is removed with it.
+- **Folders are measured twice a second, by bytes and by entries, and never through a link.** A sandbox that swapped
+  a folder for a link while it was measured had the platform, as root, walk wherever the link led.
+- A sandbox that passes a limit is ended at once, and folders that could not be saved are removed.
+- An upload is refused as it arrives once it is past the largest file, where it was taken in whole first.
+- However many callers follow a response, a process hears them all on one database connection.
+
+**What each part holds**
+
+- **`api` and `runner` replace `serve`.** The API takes requests: it has no Docker socket, no sandbox's folder, no
+  capability, and a root it cannot write. The runner runs turns and takes no request. Each has a memory limit.
+- **The API cannot open a secret.** A turn's secrets are sealed for the runner; the API seals what a caller sends
+  and can open none of it.
+- **A secret is sealed to where it goes.** Moving a provider to another host, or changing an environment secret's
+  hosts, asks for the secret again; a definition changed in the database no longer opens it.
+- **A view link ends with the key that made it**, as well as with its hour. Nothing signs it.
+
+**What a caller may do**
+
+- **Every check names its target.** Running a turn asks to read the environment, the harness, and the provider its
+  line names, each by name, and a list holds only what the caller may read. An extension's `authorize` is told
+  what the action is done to: **`authorize(who, action, on)`**, which every edition must follow.
+- **Reading a provider or an environment is reading that it is there**, which is all a model line needs. What it
+  holds is `definitions.read`, as a harness's package is `packages.read`. The console lists Providers and
+  Environments for whoever may open a definition.
+- **Each noun opens its own view of a session**: its turns are `responses.read`, and its files and its view link
+  `containers.read`. Someone else's is that action with `:all`.
+- Usage is kept by who used it and with which key; `GET /v1/usage` is still the organization's sum.
+
+For whoever writes a driver: `measure` returns `Held` (bytes and entries), a stop with a grace of 0 ends a sandbox
+at once, and an install's plan mounts its own `/tmp`. `harnessgateway.edition` adds `On` and `Held`.
+
+Both narrated videos are recorded again on this version, on a real provider: `docs/walkthrough.mp4` now shows what
+holds an agent in, tried from inside a sandbox, and `docs/onboarding.mp4` the four containers, a build the platform
+refuses and the builder then fixes, and one session moved across two environments and three harnesses.
+
 ## 2.0.1
 
 - A test of view links no longer fails one run in 256: it changed a link by giving its signature the last two

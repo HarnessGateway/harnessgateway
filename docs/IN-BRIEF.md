@@ -1,6 +1,6 @@
 # HarnessGateway, in brief
 
-Five questions, and the shortest whole answer to each. [SPEC.md](../SPEC.md) is the long form, and
+Six questions, and the shortest whole answer to each. [SPEC.md](../SPEC.md) is the long form, and
 [ARCHITECTURE.md](ARCHITECTURE.md) says how the parts work together.
 
 ## What is the goal?
@@ -18,30 +18,38 @@ either the platform, which saves and restores the folders by `previous_response_
 the conversation so a new mind and work begin from it. Client side and server side are only where the state is
 kept.
 
+A session carries state and never authority. Its folders go to any line its caller may use, and nothing is asked
+about where it ran before: what a turn may reach, hold, and use is granted to that turn alone, by the line it runs
+on, and ends with it.
+
 ## How does the platform work, from request to response?
 
-A caller sends a Responses request with an API key, and the platform takes it through six steps.
+A caller sends a Responses request with an API key, and the platform takes it through six steps. The first is the
+API's, which takes requests and can neither start a sandbox nor open a secret; the rest are the runner's, which
+faces nothing outside.
 
-1. **Accept.** It authenticates the caller and checks the body against the OpenAI SDK's own types. It resolves
-   `model` into an environment, a harness, and a provider, and checks any `previous_response_id` and uploaded
-   files. It swaps the request's credentials for placeholders, lets an edition refuse the request, and queues a
-   turn whose first event is `response.created`.
+1. **Accept.** The API authenticates the caller and checks the body against the OpenAI SDK's own types. It asks
+   whether the caller may use the environment, the harness, and the provider `model` names, each by name, and
+   checks any `previous_response_id` and uploaded files. It swaps the request's credentials for placeholders,
+   sealed for the runner, lets an edition refuse the request, and queues a turn whose first event is
+   `response.created`.
 2. **Claim.** A runner claims the turn under a row lock and keeps a heartbeat.
-3. **Prepare.** The runner installs the harness package once for that image. It restores the session's mind and
-   work from the parent's snapshot, or starts them empty. It writes the turn's inputs: the request as sent, the
-   previous response, the handover log, the uploaded files, and the startup script. It binds every secret to a
-   placeholder and records, under a one-time token, what this sandbox may reach.
-4. **Run.** It starts one hardened container that runs the startup script and then the package's `run`. `run` reads
-   the request, drives its harness CLI, and prints output items and stream events. The platform checks each line
-   against the SDK, numbers it, and stores it, so any process can stream it, hold the connection for the final
-   response, or answer later for a background request.
-5. **Guard.** All outbound traffic goes through the egress proxy, which enforces the environment's network policy
-   and puts real secrets in only for the hosts they are bound to. The platform meters CPU, memory, network, and
-   disk, and stops the sandbox on cancel, timeout, disk limit, or an invalid line.
+3. **Prepare.** The runner installs the harness package once for that image, in a sandbox of its own. It restores
+   the session's mind and work from the parent's snapshot, or starts them empty. It writes the turn's inputs: the
+   request as sent, the previous response, the handover log, the uploaded files, and the startup script. It binds
+   every secret to a placeholder and records, under a one-time token, what this one sandbox may reach.
+4. **Run.** It starts one hardened container, on a network of its own, that runs the startup script and then the
+   package's `run`. `run` reads the request, drives its harness CLI, and prints output items and stream events.
+   The platform checks each line against the SDK, numbers it, and stores it, so the API can stream it, hold the
+   connection for the final response, or answer later for a background request.
+5. **Guard.** The sandbox reaches the egress proxy and nothing else. The proxy decides each host as what it is,
+   allows only what the environment names, and puts a real secret in only for the host it is bound to, over TLS.
+   The platform meters CPU, memory, network, and disk, and stops the sandbox on cancel, timeout, disk limit, too
+   much output, or an invalid line.
 6. **Finish.** Unless the request said `store: false`, it saves the mind and work as a snapshot of deduplicated
-   chunks. It decides the outcome, with what it observed outranking what the package said, and writes the final
-   response and the stream's last event. It then removes the turn's inputs and its grant, and forgets an unstored
-   turn entirely.
+   chunks, following no link. It decides the outcome, with what it observed outranking what the package said, and
+   writes the final response and the stream's last event. It then removes the turn's inputs and its grant, and
+   forgets an unstored turn entirely.
 
 ## Where is state kept, with `store` true or false?
 
@@ -63,3 +71,13 @@ example package, and a session of real developer requests in hand, it writes a `
 `run` that turn any Responses request into that CLI's command and its output into Responses items. It adds optional
 files only for what was asked beyond the CLI as it comes, and tests the package against that session before
 handing it over.
+
+## What keeps it safe to run any agent CLI, with nobody there?
+
+A harness acts without asking, so nothing inside a sandbox is trusted, and everything it may do is decided outside
+it. A sandbox is a hardened container, isolated from the host's kernel by gVisor, on a network of its own whose
+only other member is the egress proxy. It reaches only the hosts its environment names, holds placeholders where
+its secrets would be, and may use only so much time, disk, memory, and output. A caller does a thing to a thing only
+when that action on that thing is allowed, which a key's scopes and an edition's roles both decide. And the part of
+the platform that takes callers' requests cannot start a sandbox or open a secret, while the part that can takes no
+request.

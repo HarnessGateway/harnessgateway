@@ -1,9 +1,11 @@
 """The egress proxy: the only thing a sandbox can connect to.
 
-It speaks HTTP proxy: CONNECT for a tunnel, and absolute http:// requests. Every connection is checked against
-its sandbox's policy and against the addresses nothing may reach. Bytes to a host with no secret pass unread. A
-host a secret is bound to is answered in the installation's own name, so the request can be read, the secret put
-in, and the request sent on over a connection the proxy itself verified.
+It speaks HTTP proxy: CONNECT for a tunnel, and absolute http:// requests. A host is decided as what it is,
+however it was written, and again as each address it resolves to: against its sandbox's policy, and against the
+addresses nothing may reach. Bytes to a host with no secret pass unread. A host a secret is bound to is answered
+in the installation's own name, so the request can be read, the secret put in, and the request sent on over a
+connection the proxy itself verified. A secret is put in only as it was bound: a placeholder on its way anywhere
+else, or to its own host without TLS, is refused, and never becomes its secret.
 """
 
 import asyncio
@@ -14,11 +16,13 @@ import ipaddress
 import logging
 import socket
 import ssl
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from harnessgateway.domain.egress import BoundSecret, Connection, HostEntry, Policy, is_forbidden_address
+from harnessgateway.domain.contract import CONNECTIONS_MAX
+from harnessgateway.domain.egress import Connection, HostEntry, Policy, is_forbidden_address, normalized
 from harnessgateway.proxy.authority import Authority
 from harnessgateway.proxy.http import HEAD_MAX, Head, put_secrets, read_head, refusal
 from harnessgateway.proxy.tunnel import Inside
@@ -26,6 +30,9 @@ from harnessgateway.proxy.tunnel import Inside
 log = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT_S = 30
+HEAD_TIMEOUT_S = 30                            # how long a client has to say what it wants
+_MISPLACED = ("this request carries the placeholder of a secret that may not be put in here: a secret goes only to "
+              "the host it is bound to, over TLS (as plain HTTP only when its provider's address is http://)")
 _HOP_HEADERS = ("proxy-authorization", "proxy-connection")     # for the proxy alone: never sent on
 _GONE = (ConnectionError, asyncio.IncompleteReadError, ssl.SSLError, TimeoutError, OSError)
 _GRANTED = b"HTTP/1.1 200 Connection established\r\n\r\n"
@@ -73,12 +80,15 @@ async def _relay(reader: asyncio.StreamReader, client: Client, upstream: Upstrea
 
 class EgressProxy:
     def __init__(self, policy_of: PolicyOf, report: Report, authority: Authority, *,
-                 private_hosts: Sequence[str] = (), verify: ssl.SSLContext | None = None) -> None:
+                 private_hosts: Sequence[str] = (), verify: ssl.SSLContext | None = None,
+                 connections_max: int = CONNECTIONS_MAX) -> None:
         self._policy_of = policy_of
         self._report = report
         self._authority = authority
         self._private_hosts = [HostEntry.parse(entry) for entry in private_hosts]
         self._verify = verify or ssl.create_default_context()      # how the proxy verifies a host it reads for
+        self._connections_max = connections_max
+        self._open: Counter[str] = Counter()                       # by sandbox: the connections it holds now
 
     async def start(self, host: str, port: int) -> asyncio.Server:
         return await asyncio.start_server(self.handle, host, port, limit=HEAD_MAX)
@@ -109,13 +119,28 @@ class EgressProxy:
         async def refuse(status: str, why: str, *headers: str) -> None:
             writer.write(refusal(status, why, *headers))
             await writer.drain()
-        head = await read_head(reader)
+        async with asyncio.timeout(HEAD_TIMEOUT_S):             # a client that says nothing holds nothing for long
+            head = await read_head(reader)
         if head is None:
             return
         policy = await self._policy(head)
         if policy is None:
             return await refuse("407 Proxy Authentication Required", "this proxy serves running sandboxes only",
                                 'Proxy-Authenticate: Basic realm="harnessgateway"')
+        if self._open[policy.subject_id] >= self._connections_max:
+            return await refuse("429 Too Many Requests", f"this sandbox holds {self._connections_max} connections, "
+                                "which is the most it may hold at once: close some, then ask again")
+        self._open[policy.subject_id] += 1
+        try:
+            await self._through(reader, writer, head, policy, refuse)
+        finally:
+            self._open[policy.subject_id] -= 1
+            if not self._open[policy.subject_id]:
+                del self._open[policy.subject_id]
+
+    async def _through(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, head: Head, policy: Policy,
+                       refuse: Callable[..., Awaitable[None]]) -> None:
+        """One connection of a sandbox that is known: decided, made or refused, and reported."""
         tunnel = head.method == "CONNECT"
         if tunnel:
             host, _, port_text = head.target.rpartition(":")
@@ -128,6 +153,8 @@ class EgressProxy:
                 host, port = "", 0
         if not host or not 0 < port < 65536:
             return await refuse("400 Bad Request", "this proxy takes CONNECT host:port, and http:// URLs")
+        host = normalized(host)                                 # decided, resolved and reported as what it is
+
         def report(refused: str = "", sent: int = 0, received: int = 0) -> None:
             self._report(Connection(policy.org_id, policy.subject_id, policy.environment, host, port, refused,
                                     sent, received))
@@ -136,13 +163,13 @@ class EgressProxy:
             report(refused)
             return await refuse("403 Forbidden", refused)
 
-        counted, secrets = [0, 0], policy.secrets_for(host, port)
+        counted, misplaced = [0, 0], ""
         try:
             if not tunnel:
                 head.target = (url.path or "/") + (f"?{url.query}" if url.query else "")
                 head.drop(*_HOP_HEADERS)
-                await self._send(reader, writer, head, secrets, addresses, port, None, counted)
-            elif not secrets:                                   # nothing to put in: pass the bytes, unread
+                misplaced = await self._send(reader, writer, head, policy, host, addresses, port, False, counted)
+            elif not policy.read_at(host, port):                # nothing to put in: pass the bytes, unread
                 if upstream := await self._connect(writer, addresses, port, None):
                     writer.write(_GRANTED)
                     await _relay(reader, writer, upstream, counted)
@@ -153,12 +180,12 @@ class EgressProxy:
                 if inside is not None:
                     try:
                         if (asked := await read_head(inside.reader)) is not None:
-                            await self._send(inside.reader, inside, asked, secrets, addresses, port,
-                                             host if inside.encrypted else None, counted)
+                            misplaced = await self._send(inside.reader, inside, asked, policy, host, addresses, port,
+                                                         inside.encrypted, counted)
                     finally:
                         inside.close()
         finally:
-            report(sent=counted[0], received=counted[1])
+            report(misplaced, sent=counted[0], received=counted[1])
 
     async def _addresses(self, policy: Policy, host: str, port: int) -> tuple[list[str], str]:
         """The addresses the host may be connected to at; or none, and why the connection is refused."""
@@ -172,11 +199,13 @@ class EgressProxy:
             except OSError:
                 return [], f"{host} could not be resolved"
             addresses = list(dict.fromkeys(str(info[4][0]) for info in found))
-        if not any(entry.matches(host, port) for entry in self._private_hosts):
-            for address in addresses:                           # checked as resolved: a name may point anywhere
-                if is_forbidden_address(address):
-                    return [], (f"{host} resolves to {address}, an address on a private or local network, "
-                                "which a sandbox may not reach")
+        private = any(entry.matches(host, port) for entry in self._private_hosts)
+        for address in addresses:                               # decided again as resolved: a name may point anywhere
+            if refused := policy.egress.refuses_address(address, port):
+                return [], f"{host} resolves to {address}: {refused} (environment {policy.environment!r})"
+            if not private and is_forbidden_address(address):
+                return [], (f"{host} resolves to {address}, an address on a private or local network, "
+                            "which a sandbox may not reach")
         return addresses, "" if addresses else f"{host} could not be resolved"
 
     async def _connect(self, client: Client, addresses: Sequence[str], port: int, verify_as: str | None,
@@ -197,12 +226,21 @@ class EgressProxy:
             await client.drain()
         return None
 
-    async def _send(self, reader: asyncio.StreamReader, client: Client, head: Head, secrets: Sequence[BoundSecret],
-                    addresses: Sequence[str], port: int, verify_as: str | None, counted: list[int]) -> None:
-        """Send one request the proxy has read on to its host, with the host's secrets in place, and relay."""
+    async def _send(self, reader: asyncio.StreamReader, client: Client, head: Head, policy: Policy, host: str,
+                    addresses: Sequence[str], port: int, encrypted: bool, counted: list[int]) -> str:
+        """Send one request the proxy has read on to its host, with the secrets bound to it as it is spoken to
+        in place, and relay. `encrypted`: the sandbox spoke TLS, so the host is spoken to over TLS, verified as
+        itself. A request that carries a placeholder which may not be put in is refused, and why is returned."""
+        secrets = policy.secrets_for(host, port, encrypted=encrypted)
+        if policy.misplaced(head.encode().decode("latin-1"), secrets):
+            with contextlib.suppress(*_GONE):
+                client.write(refusal("403 Forbidden", _MISPLACED))
+                await client.drain()
+            return _MISPLACED
         put_secrets(head, secrets)
-        if upstream := await self._connect(client, addresses, port, verify_as):
+        if upstream := await self._connect(client, addresses, port, host if encrypted else None):
             sent = head.encode()
             upstream[1].write(sent)
             counted[0] += len(sent)
             await _relay(reader, client, upstream, counted)
+        return ""

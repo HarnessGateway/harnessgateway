@@ -1,4 +1,7 @@
-"""Providers, environments, and harnesses: one shape with one set of verbs. PUT makes or replaces."""
+"""Providers, environments, and harnesses: one shape with one set of verbs. PUT makes or replaces. Each is asked
+about by its own name. Reading one is reading that it is there, which is all a model line needs: what a provider
+or an environment holds (its addresses, its network, its variables, its scripts) is opened as `definitions.read`,
+as a harness's package is opened as `packages.read`."""
 
 from functools import partial
 from typing import Any
@@ -8,8 +11,9 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from harnessgateway import defaults
-from harnessgateway.api.http import Api, page_of, parse_object, reaches, read_body
+from harnessgateway.api.http import DEFINITION_READ, Api, may, page_of, parse_object, permit, reaches, read_body
 from harnessgateway.domain.package import PACKED_MAX, UNPACKED_MAX, PackageFile, is_stray, write_archive
+from harnessgateway.domain.permission import On
 from harnessgateway.domain.principal import Principal
 from harnessgateway.domain.resources import KINDS
 from harnessgateway.errors import Invalid, TooLarge
@@ -29,12 +33,21 @@ def routes(api: Api) -> list[Route]:
             raise Invalid(f"{name} ships with the platform and follows it: to change it, export it and add it under "
                           "another name", param="name")
 
+    async def seen(kind: str, who: Principal, resource: Any) -> dict[str, Any]:
+        """A definition as this caller may see it: in full when they may open it, and otherwise as it is named."""
+        opens = kind == "harnesses" or await may(platform, who, DEFINITION_READ, On(kind, resource.name))
+        return resource.shown() if opens else resource.named()                     # type: ignore[no-any-return]
+
     async def listed(kind: str, request: Request, who: Principal) -> Any:
-        found = await resources.all(who.org_id, kind)
-        return page_of([resource.shown() for resource in found], request, key="name")
+        """Those of the kind the caller may read, each asked about by name."""
+        found = [resource for resource in await resources.all(who.org_id, kind)
+                 if await may(platform, who, f"{kind}.read", On(kind, resource.name))]
+        return page_of([await seen(kind, who, resource) for resource in found], request, key="name")
 
     async def one(kind: str, request: Request, who: Principal) -> Any:
-        return (await resources.get(who.org_id, kind, request.path_params["name"])).shown()
+        name = request.path_params["name"]
+        await permit(platform, who, f"{kind}.read", On(kind, name))
+        return await seen(kind, who, await resources.get(who.org_id, kind, name))
 
     async def package_from(who: Principal, session_id: object, path: object) -> bytes:
         """A package taken from a folder of a session's work, as it was last saved: how a package an agent wrote
@@ -44,7 +57,7 @@ def routes(api: Api) -> list[Route]:
         if not is_id(session_id, "session"):
             raise Invalid(f"session names no session: {session_id!r}", param="session")
         org_id = who.org_id
-        await reaches(platform, who, str(session_id))
+        await reaches(platform, who, str(session_id), "containers.read", kind="containers")      # its files are read
         saved = await sessions.saved(org_id, (await sessions.get(org_id, str(session_id))).id)
         found = (await snapshots.manifest(org_id, saved)).files(f"work/{path.strip('/')}/")
         entries = {name: entry for name, entry in found.items() if not is_stray(name)}
@@ -60,6 +73,7 @@ def routes(api: Api) -> list[Route]:
         """Make or replace a definition. A harness is made from its package, and is nothing else: an archive
         sent as the body, or a folder of a session's work (`{"session", "path"}`)."""
         name = request.path_params["name"]
+        await permit(platform, who, f"{kind}.write", On(kind, name))
         not_the_platforms(kind, name)
         body = await read_body(request, PACKED_MAX)
         if kind == "harnesses" and body[:2] == _GZIP:
@@ -77,6 +91,7 @@ def routes(api: Api) -> list[Route]:
         """A harness's package, as the archive PUT takes: so a harness can be kept, moved and changed. It is asked
         for as reading packages, not harnesses: whoever only names a harness in a request reads that it is there,
         and takes nothing of how it is built."""
+        await permit(platform, who, "packages.read", On("harnesses", request.path_params["name"]))
         found = await resources.get(who.org_id, "harnesses", request.path_params["name"])
         filename = f"{found.name}.tar.gz"
         return Response(await resources.package(who.org_id, found.spec["digest"]), media_type="application/gzip",
@@ -84,6 +99,7 @@ def routes(api: Api) -> list[Route]:
 
     async def delete(kind: str, request: Request, who: Principal) -> Any:
         name = request.path_params["name"]
+        await permit(platform, who, f"{kind}.delete", On(kind, name))
         not_the_platforms(kind, name)
         await resources.delete(who.org_id, kind, name, by=who.subject)
         return {"name": name, "deleted": True}

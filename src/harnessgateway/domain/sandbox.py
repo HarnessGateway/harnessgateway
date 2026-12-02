@@ -18,17 +18,23 @@ _AFTER_STARTUP = (f'{contract.STARTUP} 1>&2 || {{ echo "the startup script exite
                   f"exit {contract.STARTUP_FAILED}; }}; exec {contract.HARNESS}/run")
 
 
-def session_folders(session_id: str) -> dict[str, str]:
-    """A session's two folders, by the root a snapshot knows each as."""
-    return {root: f"sessions/{session_id}/{root}" for root in ROOTS}
+def session_folders(org_id: str, session_id: str) -> dict[str, str]:
+    """A session's two folders, by the root a snapshot knows each as. Everything a driver keeps for an
+    organization is under that organization's own folder."""
+    return {root: f"orgs/{org_id}/sessions/{session_id}/{root}" for root in ROOTS}
 
 
-def turn_folder(turn_id: str) -> str:
-    return f"turns/{turn_id}"
+def turn_folder(org_id: str, turn_id: str) -> str:
+    return f"orgs/{org_id}/turns/{turn_id}"
 
 
-def install_folder(install_id: str) -> str:
-    return f"installs/{install_id}"
+def install_folder(org_id: str, install_id: str) -> str:
+    return f"orgs/{org_id}/installs/{install_id}"
+
+
+def install_scratch(org_id: str, install_id: str) -> str:
+    """An install's /tmp: on disk, measured with what it installs, and gone when it ends."""
+    return f"orgs/{org_id}/installs/{install_id}.tmp"
 
 
 @dataclass(frozen=True)
@@ -50,7 +56,7 @@ class SandboxPlan:
     cpus: float
     memory_mb: int
     pids: int
-    tmp_mb: int | None                 # the size of an in-memory /tmp; None: one on disk, discarded with the sandbox
+    tmp_mb: int | None                 # the size of an in-memory /tmp; None: the plan mounts a folder there
     networked: bool                    # False: it is attached to no network at all
     stop_grace_s: int
 
@@ -71,13 +77,17 @@ def bind_secrets(resolved: Resolved, *, provider_key: str | None, environment_se
                  new_placeholder: Callable[[], str]) -> tuple[tuple[BoundSecret, ...], dict[str, str], str]:
     """Every secret a turn may use, bound to where it may go and to the placeholder its sandbox holds for it.
     Returns them, the variables that carry each placeholder, and the provider key's placeholder (empty when the
-    provider has no key). The provider's key goes to the provider, at whichever of its APIs is used."""
+    provider has no key). The provider's key goes to the provider, at whichever of its APIs is used, as that API's
+    address says it is spoken to: over TLS, or plainly for one at an http:// address. An environment's secret
+    goes over TLS alone."""
     environment, provider = resolved.environment, resolved.provider
     bound, variables, key_placeholder = [], {}, ""
     if provider and provider_key:
         key_placeholder = new_placeholder()
-        bound.append(BoundSecret(tuple(dict.fromkeys(provider.host(api) for api in provider.apis)), provider_key,
-                                 key_placeholder))
+        for tls in (True, False):
+            hosts = tuple(dict.fromkeys(provider.host(api) for api in provider.apis if provider.over_tls(api) == tls))
+            if hosts:
+                bound.append(BoundSecret(hosts, provider_key, key_placeholder, tls=tls))
     for name, declared in environment.secrets.items():
         variables[name] = new_placeholder()
         bound.append(BoundSecret(declared.hosts, environment_secrets[name], variables[name], declared.header,
@@ -85,7 +95,7 @@ def bind_secrets(resolved: Resolved, *, provider_key: str | None, environment_se
     return tuple(bound), variables, key_placeholder
 
 
-def turn_plan(*, session_id: str, turn_id: str, install_id: str, image_id: str, resolved: Resolved,
+def turn_plan(*, org_id: str, session_id: str, turn_id: str, install_id: str, image_id: str, resolved: Resolved,
               proxy_token: str, provider_key: str, placeholders: Mapping[str, str]) -> SandboxPlan:
     """One turn's sandbox. Its variables are the contract's, then the environment's, then a placeholder for each
     secret: a later one of the same name wins. A harness is told its provider's base URL for each API the
@@ -103,26 +113,30 @@ def turn_plan(*, session_id: str, turn_id: str, install_id: str, image_id: str, 
         **(_through_the_proxy(turn_id, proxy_token) if networked else {}),
         **environment.variables, **placeholders,
     }
-    folders, startup = session_folders(session_id), bool(environment.scripts.startup)
+    folders, startup = session_folders(org_id, session_id), bool(environment.scripts.startup)
     return SandboxPlan(
         name=session_id,                           # named for its session: a second one for it cannot start
         image=image_id, command="/bin/sh" if startup else f"{contract.HARNESS}/run",
         args=("-c", _AFTER_STARTUP) if startup else (), workdir=contract.WORK, env=env,
         mounts=(Mount(folders["mind"], contract.MIND, False), Mount(folders["work"], contract.WORK, False),
-                Mount(turn_folder(turn_id), contract.TURN, True),
-                Mount(install_folder(install_id), contract.HARNESS, True), Mount(GIVEN_FOLDER, contract.GIVEN, True)),
+                Mount(turn_folder(org_id, turn_id), contract.TURN, True),
+                Mount(install_folder(org_id, install_id), contract.HARNESS, True),
+                Mount(GIVEN_FOLDER, contract.GIVEN, True)),
         cpus=environment.cpus, memory_mb=environment.memory_mb, pids=environment.pids, tmp_mb=environment.tmp_mb,
         networked=networked, stop_grace_s=contract.STOP_GRACE_S)
 
 
-def install_plan(*, install_id: str, image_id: str, environment: Environment, proxy_token: str) -> SandboxPlan:
+def install_plan(*, org_id: str, install_id: str, image_id: str, environment: Environment,
+                 proxy_token: str) -> SandboxPlan:
     """A package's `install`, run once for an image, under whatever names its harnesses have. It is given no
-    provider, no secret and no variable, and its own folder to write into."""
+    provider, no secret and no variable, its own folder to write into, and a /tmp on disk: both are measured
+    against the environment's disk limit while it runs."""
     return SandboxPlan(
         name=install_id, image=image_id, command=f"{contract.HARNESS}/install", args=(), workdir=contract.HARNESS,
         env={"HOME": "/tmp/home", "HG_HARNESS": contract.HARNESS,  # noqa: S108
              **_through_the_proxy(install_id, proxy_token)},
-        mounts=(Mount(install_folder(install_id), contract.HARNESS, False),
+        mounts=(Mount(install_folder(org_id, install_id), contract.HARNESS, False),
+                Mount(install_scratch(org_id, install_id), "/tmp", False),  # noqa: S108
                 Mount(GIVEN_FOLDER, contract.GIVEN, True)),
         cpus=environment.cpus, memory_mb=environment.memory_mb, pids=environment.pids, tmp_mb=None,
         networked=True, stop_grace_s=contract.STOP_GRACE_S)

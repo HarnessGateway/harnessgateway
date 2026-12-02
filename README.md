@@ -19,29 +19,40 @@ console for it: a client of that API, which nothing in the API needs.
 The image is the whole distribution. A host needs Docker with Compose v2, and nothing from this repository:
 
 ```sh
-image=ghcr.io/harnessgateway/harnessgateway:2.0.1
+image=ghcr.io/harnessgateway/harnessgateway:3.0.0
 docker run --rm "$image" harnessgateway compose > compose.yaml    # how it is started, for this version
 docker run --rm "$image" harnessgateway secrets > .env            # once: the installation's secrets. Keep it
-docker compose up --detach --wait                                  # the database, the platform, the egress proxy
-docker compose exec serve harnessgateway init                      # the defaults, and the first API key, shown once
+docker compose up --detach --wait                                  # the database, the runner, the API, the egress proxy
+docker compose exec api harnessgateway init                        # the defaults, and the first API key, shown once
 ```
 
 Then open `http://127.0.0.1:8000` and sign in with the key: that is the console. Or use the API alone. `.env`
 also holds the port, the address it listens on, and a namespace, for a second installation on one host.
 
-**To update**, run the first command with the new image and `docker compose up --detach --wait`. The schema is
-brought up to date before anything is served, the data stays, and a version started by mistake on a database a
-later one changed refuses to start.
+**Sandboxes are isolated from the host's kernel by gVisor**, and the platform runs none without it. On a host
+that has no gVisor (a laptop with Docker Desktop, say), the runner's log says so, and what to do: install it, or
+add `HG_RUNTIME=runc` to `.env` before the third command, which says that sandboxes share the host's kernel. That
+is for development and for code you trust.
 
-It is one image run twice (`serve`: the API and the turn runner; `proxy`: the egress proxy) and PostgreSQL. Each
-turn is one more container, started through the Docker socket and gone when the turn ends. With gVisor (`runsc`)
-installed, sandboxes run under it; without it, isolation is `none`, and the log says so at every start.
+**To update** within 3.x, run the first command with the new image and `docker compose up --detach --wait`. The
+schema is brought up to date before anything is served, the data stays, and a version started by mistake on a
+database a later one changed refuses to start. A major version is installed fresh: nothing upgrades 2.x to 3.0.0.
+
+It is one image run three times, and PostgreSQL. Each process is given what its work needs, and nothing else:
+
+| | Faces | Holds | Never holds |
+|---|---|---|---|
+| `api` | Callers | The database, the blob store | The Docker socket, a sandbox's folders, any key that opens a secret |
+| `runner` | Nothing outside | The Docker socket, the data, the key that opens secrets | A caller's request: it runs what the API checked and queued |
+| `proxy` | Sandboxes | The policy and secrets of sandboxes running now | The database, a sealing key |
+
+Each turn is one more container, started by the runner on a network of its own, and gone when the turn ends.
 
 ## What it starts with
 
 | | |
 |---|---|
-| `default` | An environment on a common image (`node:22`), with the default limits and an open network: a sandbox reaches any public host, through the proxy |
+| `default` | An environment on a common image (`node:22`), with the default limits and an open network: a sandbox reaches any public host, through the proxy. It is open on purpose, for the builder, which reads a CLI's documentation wherever it is. An environment you make reaches nothing until you name a host |
 | `shell` | The smallest harness: it runs a request's input as a command. `default/shell/none/none` tries an environment before any agent is set up |
 | `harness-package-builder` | Builds every other harness package. Name an agent CLI, or describe the agent you want on one; it researches the CLI, writes `install` and `run`, and ends with a link that adds it. It carries the package contract and the Responses API as schemas. It needs a provider that speaks the Anthropic API |
 
@@ -76,7 +87,26 @@ curl -X PUT $HG/v1/environments/dev -H "Authorization: Bearer $KEY" -d '{
 ```
 
 `PUT` makes or replaces. A secret is write-only: it is sealed at rest, never returned, and never enters a
-sandbox; the sandbox holds a placeholder, and the egress proxy puts the value in, on the hosts it is bound to.
+sandbox; the sandbox holds a placeholder, and the egress proxy puts the value in, only for the hosts it is bound
+to, and only over TLS. It is sealed to those hosts, so a definition changed to send it elsewhere asks for it again.
+The API, which takes the secret from you, cannot open it afterwards: only the runner can.
+
+## What holds an agent in
+
+A harness is run with nobody there, acting without asking. So nothing inside a sandbox is trusted, and everything
+it may do is decided outside it:
+
+- **The host.** A hardened container under gVisor: not root, a read-only root, no capability, and limits on CPU,
+  memory, processes, disk, time, and how much it may print.
+- **The network.** A network of its own, whose only other member is the proxy. It reaches the hosts its
+  environment names and no others, however a host is written, and never an address that is not public. One
+  session's sandbox has no route to another's.
+- **Secrets.** Placeholders, inside. A real value is sent only to the host it is bound to, over TLS the proxy
+  verified; a placeholder on its way anywhere else is refused.
+- **Callers.** Every check is of an action on a named thing: a key's scopes, whose the thing is, and, in an
+  edition, a person's role.
+
+[SECURITY.md](SECURITY.md) says what is promised, and what is not.
 
 ## Then it is the Responses API
 
@@ -115,12 +145,12 @@ A caller may keep the conversation instead, as the API allows: send the whole of
 | `POST /v1/responses`, `GET` `DELETE /v1/responses/{id}`, `POST …/cancel`, `GET …/input_items` | OpenAI's Responses API. Its two other routes (`…/input_tokens`, `…/compact`) say why they are not served |
 | `POST` `GET /v1/files`, `GET` `DELETE /v1/files/{id}`, `GET …/content` | The Files API: what a request's `input_file` names. A file is its uploader's |
 | `GET /v1/containers`, `GET` `DELETE /v1/containers/{id}`, `GET …/files`, `…/files/{id}`, `…/content` | OpenAI's Containers API: what an agent made in `/work`, for every session. Deleting a container deletes its session. A container is made by a response and written by its turns, so the routes that make one, or change its files, say so |
-| `POST /v1/sessions/{id}/view` | A link to a session's files that a browser opens by itself, for an hour: `{url}/{path}` shows an image, plays a video, runs a page an agent built, sandboxed |
-| `GET` `PUT` `DELETE /v1/{providers,environments,harnesses}/{name}`, `GET /v1/harnesses/{name}/package` | The three definitions |
-| `GET /v1/sessions`, `GET` `DELETE /v1/sessions/{id}`, `GET …/turns` | Every session the caller may read, as the requests and responses it is made of, each with who started it (`owner`), and each turn with the key that sent it |
+| `POST /v1/sessions/{id}/view` | A link to a session's files that a browser opens by itself, for an hour, or until the key that made it is revoked: `{url}/{path}` shows an image, plays a video, runs a page an agent built, sandboxed |
+| `GET` `PUT` `DELETE /v1/{providers,environments,harnesses}/{name}`, `GET /v1/harnesses/{name}/package` | The three definitions. Reading one says it is there, which is all a model line needs; what a provider or an environment holds is opened as `definitions.read`, and a harness's package as `packages.read` |
+| `GET /v1/sessions`, `GET` `DELETE /v1/sessions/{id}`, `GET …/turns` | Every session the caller may read, each with who started it (`owner`); and, as reading its responses, the requests and responses it is made of, each turn with the key that sent it |
 | `GET /v1/usage` | What the organization used: CPU, memory, network, storage. Its lifetime, or `?start=&end=` |
 | `POST` `GET /v1/keys`, `DELETE /v1/keys/{id}` | API keys. A key acts as you; it may be limited to some actions (`scopes`: patterns such as `responses.*` or `providers.read`) and given a time it ends (`expires_at`). It says who made it, and its last four characters (`hint`), so a key that turns up somewhere can be told and revoked |
-| `GET /v1/permissions` | What the caller may do, of every action the API has. An action is what a route does: `noun.read`, `noun.write`, or `noun.delete`. Running a turn also asks to read the environment, the harness, and the provider its line names |
+| `GET /v1/permissions` | What the caller may do, of every action the API has. An action is what a route does: `noun.read`, `noun.write`, or `noun.delete`, and every check is of an action on a named thing. Running a turn also asks to read the environment, the harness, and the provider its line names, each by name. A session's conversation is `responses.read`, and its files `containers.read` |
 | `GET /v1/platform`, `/healthz`, `/readyz` | What this installation is, and whether it can work |
 
 A response's `metadata.hg_session` names its session; `cntr_` and the rest of that id is its container. Every
@@ -133,7 +163,7 @@ A refusal is the OpenAI error envelope, and names the field that was wrong.
 Chat, the three definitions, sessions, usage, and API keys, at `/console` on the API's own address. It calls only the routes
 above, with the key you sign in with, so anything it does a program can do the same way. `HG_CONSOLE=off` serves
 the API without it. A page is listed for whoever may read what it shows, and offers what changes something to
-whoever may do that. Two narrated videos show it, recorded on 2.0.1 with a real provider and real agent CLIs:
+whoever may do that. Two narrated videos show it, recorded on 3.0.0 with a real provider and real agent CLIs:
 [docs/walkthrough.mp4](docs/walkthrough.mp4), what the platform is, in a few minutes; and
 [docs/onboarding.mp4](docs/onboarding.mp4), how it works, for whoever will work on it.
 
@@ -158,7 +188,7 @@ never a fork: an extension adds its own at a seam, or narrows what the core allo
 | `src/harnessgateway/domain/` | The rules, pure: no I/O. Definitions, the model line, validation against the OpenAI SDK's own types, outcomes, a sandbox as a plan |
 | `src/harnessgateway/store/` | PostgreSQL and the blob store: one module for each group of tables |
 | `src/harnessgateway/driver/` | Where sandboxes run: the seam, and Docker on one host |
-| `src/harnessgateway/runner/` | Takes turns from the queue and runs each: install, restore, sandbox, save, conclude |
+| `src/harnessgateway/runner/` | Takes turns from the queue and runs each, under its limits: install, restore, sandbox, save, conclude |
 | `src/harnessgateway/proxy/` | The egress proxy: a process of its own with no database and no sealing key |
 | `src/harnessgateway/api/` | The routes |
 | `src/harnessgateway/extensions.py`, `edition.py`, `testing.py` | The seams an edition builds on, everything of the core it may import, and what its tests are written with |
@@ -168,7 +198,7 @@ never a fork: an extension adds its own at a seam, or narrows what the core allo
 | `console/` | The console: plain JavaScript modules, served as they are. `lib/` (the API, the DOM, files), `components/` (what pages are made of), `pages/` (one for each), `styles/` |
 
 [SPEC.md](SPEC.md) is the specification: everything needed to build the platform, and what the code is held to.
-[docs/IN-BRIEF.md](docs/IN-BRIEF.md) is the platform in five short answers, and
+[docs/IN-BRIEF.md](docs/IN-BRIEF.md) is the platform in six short answers, and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) says how the parts work together.
 
 ## Checks

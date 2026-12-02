@@ -1,5 +1,6 @@
-"""The command line: `serve` (the platform), `proxy` (the egress proxy), `init` (the first-time setup), and what
-installs a released image: `compose` (how it is started) and `secrets` (a new installation's settings)."""
+"""The command line: `api` (what callers reach), `runner` (what runs turns), `proxy` (the egress proxy), `init` (the
+first-time setup), and what installs a released image: `compose` (how it is started) and `secrets` (a new
+installation's settings)."""
 
 import argparse
 import asyncio
@@ -44,7 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="harnessgateway", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("serve", help="run the API and the turn runner")
+    commands.add_parser("api", help="serve the public API and the console")
+    commands.add_parser("runner", help="run turns, housekeeping, and what the egress proxy asks")
     commands.add_parser("proxy", help="run the egress proxy")
     init = commands.add_parser("init", help="set the installation up: its defaults, and its first API key, printed")
     init.add_argument("--new-key", action="store_true", help="make another key even though keys exist")
@@ -72,7 +74,8 @@ def main(argv: list[str] | None = None) -> int:
             from harnessgateway.proxy.control import run_proxy
             asyncio.run(run_proxy(ProxySettings.from_env(os.environ)))
             return 0
-        from harnessgateway.serve import Broken, serve
+        from harnessgateway.driver.base import DriverError
+        from harnessgateway.serve import Broken, api, runner
         from harnessgateway.serve import init as make_key
         from harnessgateway.store.db import NewerDatabase
         settings = Settings.from_env(os.environ)
@@ -82,8 +85,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"API key (shown once): {key}" if key
                       else "Already set up: the API key was printed the first time.")
                 return 0
-            asyncio.run(serve(settings))
-        except (Broken, NewerDatabase) as broken:
+            asyncio.run(api(settings) if args.command == "api" else runner(settings))
+        except (Broken, NewerDatabase, DriverError) as broken:
             print(f"harnessgateway: {broken}", file=sys.stderr)
             return 1
         return 0
