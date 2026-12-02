@@ -166,11 +166,17 @@ async def test_a_secret_never_leaves_any_way_it_was_not_bound_and_no_rule_is_wri
         assert answer.startswith(b"HTTP/1.1 403") and b"private or local network" in answer, (written, answer)
 
     # One sandbox holds no more connections at once than it is allowed: the next is refused, and says so.
-    stalled = await asyncio.start_server(lambda reader, writer: asyncio.sleep(30), "127.0.0.1", 0)
+    kept: list[asyncio.StreamWriter] = []          # a host that answers nothing and keeps every connection: one that
+    async def stall(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:      # nobody keeps is closed
+        kept.append(writer)                                                                  # when it is collected
+        await asyncio.sleep(30)
+    stalled = await asyncio.start_server(stall, "127.0.0.1", 0)
     slow = f"127.0.0.1:{stalled.sockets[0].getsockname()[1]}"
     proxy._private_hosts.append(HostEntry.parse(slow))
     holding = [(await through(f"CONNECT {slow} HTTP/1.1\r\n".encode() + known + b"\r\n", read=False))[1] for _ in range(2)]
-    await asyncio.sleep(0.2)
+    async with asyncio.timeout(10):                # both are held once the proxy has counted them, however long that takes
+        while proxy._open["resp_1"] < 2:
+            await asyncio.sleep(0.02)
     answer, _ = await through(f"CONNECT {slow} HTTP/1.1\r\n".encode() + known + b"\r\n")
     assert answer.startswith(b"HTTP/1.1 429") and b"the most it may hold at once" in answer
     for writer in holding:
