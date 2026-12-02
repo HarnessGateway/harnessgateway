@@ -5,7 +5,7 @@ from harnessgateway.domain.resolve import resolve
 from harnessgateway.domain.resources import Environment, Harness, Provider
 from harnessgateway.domain.sandbox import bind_secrets, install_plan, install_policy, turn_plan, turn_policy
 from harnessgateway.driver.base import Measured
-from harnessgateway.driver.docker import Lines, command, own_subnets
+from harnessgateway.driver.docker import Lines, command, own_network, own_subnets
 from harnessgateway.driver.meter import with_sample
 
 HOW = {"name": "hg-sess_1", "volume": "hg-data", "network": "hg-net-sess_1"}       # a network of its own
@@ -96,6 +96,14 @@ def test_output_is_split_into_lines_and_what_a_container_used_is_read_from_its_s
     once = with_sample(Measured(), sample, 2.0)
     assert once == Measured(cpu_seconds=1.5, memory_byte_seconds=400.0)
     assert with_sample(once, {"cpu_stats": {"cpu_usage": {"total_usage": 1_000_000_000}}}, 1.0) == once and with_sample(once, {}, 1.0) == once
+
+
+def test_a_sandboxes_own_network_has_no_way_out_and_gives_the_host_no_address_on_it():
+    made = own_network("hg-net-sess_1", "198.18.4.8/29", "hg")
+    assert made[:2] == ("network", "create") and made[-1] == "hg-net-sess_1" and "--internal" in made
+    assert made[made.index("--subnet") + 1] == "198.18.4.8/29"
+    assert made[made.index("--opt") + 1] == "com.docker.network.bridge.inhibit_ipv4=true"     # the host is not on it: a
+    assert [made[at + 1] for at, part in enumerate(made) if part == "--label"] == ["hg.namespace=hg", "hg.sandbox=1"]      # sandbox has no way to it
 
 
 def test_a_sandboxes_own_network_is_cut_from_the_pool_at_a_place_its_name_decides():

@@ -466,7 +466,10 @@ and `GET /v1/platform` says so to whoever asks.
 (8 addresses, cut from `HG_SANDBOX_SUBNET`, which is `198.18.0.0/16` unless set, so nothing is taken from Docker's
 own pools), puts the egress proxy on it, and tells the sandbox the proxy's address there. The network's only
 members are that sandbox and the proxy, and it is removed behind the sandbox. Two sandboxes are never on one
-network, so one session's sandbox has no route to another's, whatever either listens on. Without the proxy
+network, so one session's sandbox has no route to another's, whatever either listens on. The host is given no
+address on it either (`com.docker.network.bridge.inhibit_ipv4`): a sandbox has no way to the host it runs on, and
+the host's own addresses do not change each time a sandbox starts or ends, which a browser on that host would take
+for its network changing and answer by dropping what it was loading. Without the proxy
 running, a sandbox is given no network. What a runner that died left is removed before a process's first sandbox.
 
 With a startup script, the command is a shell that runs `/turn/startup.sh` with its output sent to the log, exits

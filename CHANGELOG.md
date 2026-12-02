@@ -36,7 +36,8 @@ opens every one with.
 - **Only an address the whole internet routes to is reached.** `100.64.0.0/10` (a carrier's, a cluster's, one
   cloud's metadata service) and every other range set aside are refused with the private ones.
 - **Each sandbox has a network of its own**, with the proxy and nothing else, cut from `HG_SANDBOX_SUBNET`
-  (`198.18.0.0/16`). One session's sandbox could reach anything another's listened on; it now has no route there.
+  (`198.18.0.0/16`). One session's sandbox could reach anything another's listened on; it now has no route there. The
+  host has no address on it.
 - **A new environment reaches nothing until a host is named**: `package_managers` is off unless it says so. The
   `default` environment that ships stays open, for the builder.
 - One sandbox holds at most 256 connections through the proxy at once.

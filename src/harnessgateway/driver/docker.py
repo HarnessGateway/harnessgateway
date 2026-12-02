@@ -40,6 +40,15 @@ def own_subnets(pool: str, name: str) -> list[str]:
     return [str(cut[(first + step) % len(cut)]) for step in range(min(_TRIES, len(cut)))]
 
 
+def own_network(network: str, subnet: str, namespace: str) -> tuple[str, ...]:
+    """What makes a sandbox's own network. It is internal: nothing on it is routed anywhere. And its bridge is given
+    no address on the host: a sandbox has no way to the host it runs on, and the host's own addresses do not
+    change each time a sandbox starts or ends, which a browser on that host takes for its network changing."""
+    return ("network", "create", "--internal", "--subnet", subnet,
+            "--opt", "com.docker.network.bridge.inhibit_ipv4=true",
+            "--label", f"hg.namespace={namespace}", "--label", "hg.sandbox=1", network)
+
+
 def command(plan: SandboxPlan, *, name: str, volume: str, network: str, runtime: str | None = None,
             proxy_address: str | None = None) -> list[str]:
     """The command that runs a sandbox. `--quiet` so that what it prints is the container's output and nothing
@@ -184,14 +193,13 @@ class DockerDriver:
         internal (no way out but the proxy), and it is cut from the pool at the first place that is free."""
         proxy, network = await self._proxy_container(), self._own(name)
         for subnet in own_subnets(self._subnet, name):
-            make = ("network", "create", "--internal", "--subnet", subnet, "--label",
-                    f"hg.namespace={self._namespace}", "--label", "hg.sandbox=1", network)
+            make = own_network(network, subnet, self._namespace)
             code, said = await self._docker(*make)
             if code != 0 and "already exists" in said.lower():   # what an earlier sandbox of this name left
                 await self._drop_network(network)
                 code, said = await self._docker(*make)
             if code == 0:
-                address = str(ipaddress.ip_network(subnet)[2])   # the gateway has the first: the proxy takes the next
+                address = str(ipaddress.ip_network(subnet)[2])   # the first is a gateway's by custom: its next
                 await self._checked("network", "connect", "--ip", address, "--alias", PROXY_HOST, network, proxy)
                 return network, address
             if "overlap" not in said.lower():
