@@ -53,7 +53,8 @@ def test_a_turns_plan_gives_the_sandbox_its_folders_its_variables_and_placeholde
     assert scripted.command == "/bin/sh" and scripted.args[0] == "-c" and scripted.args[1].endswith("exec /harness/run")
     install = install_plan(install_id="inst_1", image_id="x", environment=found.environment, proxy_token="tok")
     assert (install.command, install.workdir, install.tmp_mb) == ("/harness/install", "/harness", None) and "TEAM" not in install.env
-    assert [(mount.path, mount.read_only) for mount in install.mounts] == [("/harness", False), ("/etc/hg", True)]
+    assert [(mount.folder, mount.path, mount.read_only) for mount in install.mounts] == [      # its /tmp is a folder too: on disk,
+        ("installs/inst_1", "/harness", False), ("installs/inst_1.tmp", "/tmp", False), ("given", "/etc/hg", True)]      # and measured
 
 
 def test_an_environment_decides_what_a_turn_may_reach_and_a_package_decides_nothing():
@@ -83,7 +84,8 @@ def test_every_sandbox_is_hardened_the_same_way():
     assert argv[-3:] == ["--entrypoint", "/harness/run", "sha256:abc"] and "--privileged" not in text
     assert "--volume hg-data" not in text and "source=hg-data,target=/data" not in text        # never the volume itself
     alone = " ".join(command(type(plan)(**{**vars(plan), "networked": False, "tmp_mb": None}), **HOW))
-    assert "--network none" in alone and "--volume /tmp" in alone and "--runtime" not in alone and "--add-host" not in alone
+    assert "--network none" in alone and "--runtime" not in alone and "--add-host" not in alone
+    assert "--tmpfs" not in alone and "--volume" not in alone          # no /tmp of its own: its plan mounts one, or it has none
 
 
 def test_output_is_split_into_lines_and_what_a_container_used_is_read_from_its_samples():

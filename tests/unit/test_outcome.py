@@ -17,6 +17,7 @@ DONE, FAILED = Terminal("completed"), Terminal("failed", code="no_auth", message
     (Observed(stopped="cancelled", exit_code=0, terminal=DONE), "cancelled", "cancelled"),
     (Observed(stopped="timed_out", exit_code=137), "failed", "timed_out"),
     (Observed(stopped="out_of_disk", exit_code=137), "failed", "out_of_disk"),
+    (Observed(stopped="too_much_output", exit_code=137, terminal=DONE), "failed", "too_much_output"),
     (Observed(exit_code=137, out_of_memory=True, terminal=DONE), "failed", "out_of_memory"),
     (Observed(exit_code=137), "failed", "out_of_memory"),
     (Observed(startup_failed=True, exit_code=78), "failed", "startup_failed"),

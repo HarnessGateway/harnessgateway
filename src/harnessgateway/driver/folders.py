@@ -2,7 +2,8 @@
 in and out of them.
 
 The platform does this work itself, as root on its data volume. What an agent wrote is never trusted: links are
-recorded and never followed, and a file is read only once its sandbox has ended.
+recorded and never followed, a folder is never reached through one, and a file is read only once its sandbox has
+ended.
 """
 
 import asyncio
@@ -15,9 +16,9 @@ from pathlib import Path
 
 from harnessgateway.domain.contract import SANDBOX_UID
 from harnessgateway.domain.snapshot import CHUNK, Entry, Manifest
-from harnessgateway.driver.base import ChunkStore
+from harnessgateway.driver.base import ChunkStore, Held
 
-Found = tuple[str, Path, os.stat_result]       # a path as a manifest names it, where it is, and its status
+Found = tuple[str, Path, str, os.stat_result]   # a manifest's path, its folder, where it is under that, and its status
 
 
 def _give(path: Path) -> None:
@@ -34,39 +35,73 @@ def _fresh(folder: Path) -> Path:
     return folder
 
 
+def _inside(folder: Path, relative: str, flags: int) -> int:
+    """Open what is at a path under a folder, one part at a time and never through a link. A part that is a link
+    is refused, whenever it became one: a sandbox that swaps a folder for a link while its folders are looked at
+    gets nothing outside them opened, listed, or measured. The caller closes what this returns."""
+    held = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        parts = [part for part in relative.split("/") if part]
+        for number, part in enumerate(parts):
+            how = flags if number == len(parts) - 1 else os.O_RDONLY | os.O_DIRECTORY
+            deeper = os.open(part, how | os.O_NOFOLLOW, dir_fd=held)
+            os.close(held)
+            held = deeper
+        return held
+    except BaseException:
+        os.close(held)
+        raise
+
+
 def _walk(root: str, folder: Path, leave_out: frozenset[str] = frozenset()) -> Iterator[Found]:
-    """Everything under a folder. A link is reported and never followed. A path in `leave_out` is passed over
-    with all it holds. The tree may be changing while it is walked: what vanishes is left out."""
-    pending = [(root, folder)]                     # a stack, not recursion: a tree may be deeper than Python allows
+    """Everything under a folder. A link is reported and never followed, and a folder is opened as `_inside`
+    opens one. A path in `leave_out` is passed over with all it holds. The tree may be changing while it is
+    walked: what vanishes, or is no longer a folder, is left out."""
+    pending = [""]                                 # a stack, not recursion: a tree may be deeper than Python allows
     while pending:
-        prefix, inside = pending.pop()
+        inside = pending.pop()
         try:
-            entries = list(os.scandir(inside))
-        except FileNotFoundError:
+            listing = _inside(folder, inside, os.O_RDONLY | os.O_DIRECTORY)
+        except OSError:
             continue
-        for entry in entries:
-            path = f"{prefix}/{entry.name}"
-            if path in leave_out:
-                continue
-            try:
-                status = entry.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            yield path, Path(entry.path), status
-            if stat.S_ISDIR(status.st_mode):
-                pending.append((path, Path(entry.path)))
+        try:
+            with os.scandir(listing) as entries:
+                for entry in entries:
+                    relative = f"{inside}/{entry.name}" if inside else entry.name
+                    path = f"{root}/{relative}"
+                    if path in leave_out:
+                        continue
+                    try:
+                        status = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    yield path, folder, relative, status
+                    if stat.S_ISDIR(status.st_mode):
+                        pending.append(relative)
+        finally:
+            os.close(listing)
 
 
-def _hashes(location: Path) -> list[str]:
+def _hashes(folder: Path, relative: str) -> list[str]:
     """The hash of each chunk of a file, in order."""
-    with open(os.open(location, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
+    with open(_inside(folder, relative, os.O_RDONLY), "rb") as file:
         return [hashlib.sha256(data).hexdigest() for data in iter(lambda: file.read(CHUNK), b"")]
 
 
-def _chunk(location: Path, index: int) -> bytes:
-    with open(os.open(location, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
+def _chunk(folder: Path, relative: str, index: int) -> bytes:
+    with open(_inside(folder, relative, os.O_RDONLY), "rb") as file:
         file.seek(index * CHUNK)
         return file.read(CHUNK)
+
+
+def _target(folder: Path, relative: str) -> str:
+    """Where a link points, read from the folder that holds it."""
+    parent, _, name = relative.rpartition("/")
+    holding = _inside(folder, parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return os.readlink(name, dir_fd=holding)
+    finally:
+        os.close(holding)
 
 
 class LocalFolders:
@@ -121,30 +156,30 @@ class LocalFolders:
     async def save(self, folders: Mapping[str, str], parent: Manifest, leave_out: frozenset[str],
                    chunks: ChunkStore) -> Manifest:
         entries: list[Entry] = []
-        read_from: dict[str, tuple[Path, int]] = {}    # where one copy of each chunk a changed file holds can be read
-        for path, location, status in await asyncio.to_thread(self._found, folders, leave_out):
+        read_from: dict[str, tuple[Path, str, int]] = {}       # where one copy of each chunk a changed file holds is
+        for path, folder, relative, status in await asyncio.to_thread(self._found, folders, leave_out):
             mode = stat.S_IMODE(status.st_mode)
             if stat.S_ISDIR(status.st_mode):
                 entries.append(Entry(path, "d", mode=mode))
             elif stat.S_ISLNK(status.st_mode):
-                entries.append(Entry(path, "l", target=os.readlink(location)))
+                entries.append(Entry(path, "l", target=_target(folder, relative)))
             elif stat.S_ISREG(status.st_mode):     # anything else (a socket, a pipe, a device) is not a file to keep
                 before = parent.entries.get(path)
                 if before and before.unchanged(size=status.st_size, mtime=status.st_mtime_ns, mode=mode):
                     entries.append(before)
                     continue
-                hashes = await asyncio.to_thread(_hashes, location)
+                hashes = await asyncio.to_thread(_hashes, folder, relative)
                 for index, digest in enumerate(hashes):
-                    read_from.setdefault(digest, (location, index))
+                    read_from.setdefault(digest, (folder, relative, index))
                 entries.append(Entry(path, "f", mode=mode, size=status.st_size, mtime=status.st_mtime_ns,
                                      hashes=tuple(hashes)))
         for digest in await chunks.missing(list(read_from)):
             await chunks.put(digest, await asyncio.to_thread(_chunk, *read_from[digest]))
         return Manifest(entries)
 
-    async def measure(self, folders: Mapping[str, str]) -> int:
+    async def measure(self, folders: Mapping[str, str]) -> Held:
         found = await asyncio.to_thread(self._found, folders)
-        return sum(status.st_size for _, _, status in found if stat.S_ISREG(status.st_mode))
+        return Held(sum(status.st_size for *_, status in found if stat.S_ISREG(status.st_mode)), len(found))
 
     async def remove(self, folder: str) -> None:
         await asyncio.to_thread(shutil.rmtree, self.path(folder), True)

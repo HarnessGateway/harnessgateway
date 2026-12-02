@@ -6,10 +6,11 @@ import json
 import pytest
 
 from harnessgateway.api.responses import accept
+from harnessgateway.domain import contract
 from harnessgateway.driver.base import Measured, SandboxExit
 from harnessgateway.errors import Conflict, NotFound
 from harnessgateway.platform import Platform
-from harnessgateway.runner import turn as turn_module
+from harnessgateway.runner import guard
 from harnessgateway.runner.housekeeping import housekeep
 from harnessgateway.runner.runner import Runner
 from harnessgateway.testing import DONE, TEXT, lines, package
@@ -131,7 +132,7 @@ async def test_a_session_continues_forks_and_changes_harness(platform: Platform)
 async def test_what_goes_wrong_ends_the_turn_with_its_reason(platform: Platform, monkeypatch: pytest.MonkeyPatch):
     await ready(platform, scripts={"startup": "exit 3"}, timeout_s=1, disk_mb=64)
     driver = platform.driver
-    monkeypatch.setattr(turn_module, "_MEASURE_EVERY_S", 0.05)
+    monkeypatch.setattr(guard, "_MEASURE_EVERY_S", 0.05)
     driver.exit = SandboxExit(True, 137, True)
     assert (await run(platform)).reason == "out_of_memory"
     driver.exit = SandboxExit(False, error="no such image")
@@ -150,6 +151,14 @@ async def test_what_goes_wrong_ends_the_turn_with_its_reason(platform: Platform,
     driver.writes = {"big.bin": 65 * 1024 * 1024}
     full = await run(platform)
     assert (full.reason, full.snapshot_id) == ("out_of_disk", None) and "over the limit of 64 MiB" in full.log
+    assert driver.graces[-1] == 0 and not (driver.path("sessions") / full.session_id / "work").exists()      # ended at once, and
+    driver.stopped.clear()                                                                                   # not left on the disk
+    driver.writes, driver.prints = {}, lines(*({"type": "response.output_text.delta", "delta": "x" * 400} for _ in range(4)), DONE)
+    monkeypatch.setattr(contract, "OUTPUT_MAX", 1000)
+    loud = await run(platform)
+    assert (loud.reason, loud.status, driver.graces[-1]) == ("too_much_output", "failed", 0) and "the most one turn may print" in loud.log
+    assert loud.response()["output"][0]["content"][0]["text"] == "x" * 800 and loud.snapshot_id is not None      # what it had said is kept
+    monkeypatch.undo()
     with pytest.raises(Conflict, match="no saved state"):
         await accept(platform, WHO, {"model": LINE, "input": "x", "previous_response_id": full.id})
     driver.stopped.clear()
@@ -162,6 +171,17 @@ async def test_what_goes_wrong_ends_the_turn_with_its_reason(platform: Platform,
     assert broken.reason == "install_failed" and "install exited with code 1" in broken.log
     driver.install_exit = SandboxExit(True, 0)
     assert (await run(platform)).status == "completed"                     # a failed install is tried again
+    # An install has the limits a turn has: what it writes, in its folder and in its /tmp, counts against the disk.
+    await platform.resources.add_package(ORG, "heavy", package(note=b"another package"), by=BY)
+    await platform.resources.apply(ORG, "environments", "small", {"image": "node:22", "harnesses": ["heavy"], "disk_mb": 64}, by=BY)
+    driver.stopped.clear()
+    driver.installs = {"harness/blob": 40 * 1024 * 1024, "tmp/cache": 30 * 1024 * 1024}
+    heavy = await run(platform, model="small/heavy/none/none")
+    assert heavy.reason == "install_failed" and "the install's folders hold 70 MiB, over the limit of 64 MiB" in heavy.log
+    assert "install passed its environment's disk limit" in heavy.log and driver.graces[-1] == 0
+    assert not list(driver.path("installs").glob("*.tmp"))                 # its /tmp is gone with it
+    driver.installs = {}
+    driver.stopped.clear()
 
 
 async def test_a_runner_takes_turns_from_the_queue_and_a_turn_is_cancelled_waiting_or_running(platform: Platform):

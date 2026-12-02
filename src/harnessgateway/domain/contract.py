@@ -6,7 +6,7 @@ version, which the platform reports.
 
 from typing import Literal
 
-VERSION = 4
+VERSION = 5
 ApiName = Literal["anthropic", "openai-responses", "openai-chat", "gemini"]     # the provider APIs a harness may speak
 
 SANDBOX_UID = 10000                            # who everything in a sandbox runs as: never root
@@ -24,6 +24,7 @@ INSTALL_TIMEOUT_S = 900                        # how long a package's install ma
 STOP_GRACE_S = 15                              # how long a stopped turn is given to end
 CACHE = ".cache"                               # under the mind: never saved with a session, as its name says
 CONNECTIONS_MAX = 256                          # the connections one sandbox may hold through the proxy at once
+OUTPUT_MAX = 32 * 1024 * 1024                  # the bytes one turn's `run` may print on standard output
 
 PROXY_HOST = "egress"                          # the egress proxy's name on the sandbox network
 PROXY_PORT = 8080

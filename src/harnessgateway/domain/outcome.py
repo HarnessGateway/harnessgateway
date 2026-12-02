@@ -25,7 +25,7 @@ class Observed:
     before: Literal["install_failed", "restore_failed", "sandbox_failed"] | None = None   # it never got to run
     why: str = ""                              # and why, in a few words
     stopped: str | None = None                 # why the platform stopped it: cancelled | timed_out | out_of_disk |
-    started: bool = True                       # invalid_output | shutdown
+    started: bool = True                       # too_much_output | invalid_output | shutdown
     out_of_memory: bool = False
     startup_failed: bool = False               # the environment's startup script failed: the harness never ran
     exit_code: int | None = None
@@ -49,7 +49,8 @@ _BEFORE = {"install_failed": "the harness could not be installed for this enviro
            "restore_failed": "the session's saved state could not be restored",
            "sandbox_failed": "the sandbox could not be started, or was lost"}
 _STOPPED = {"timed_out": "the turn passed its environment's time limit and was stopped",
-            "out_of_disk": "the session's files passed its environment's disk limit, and the turn was stopped"}
+            "out_of_disk": "the session's files passed its environment's disk limit, and the turn was stopped",
+            "too_much_output": "the turn printed more than a turn may print, and was stopped"}
 
 
 def decide(seen: Observed) -> Outcome:

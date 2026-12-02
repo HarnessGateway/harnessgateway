@@ -31,6 +31,11 @@ def install_folder(install_id: str) -> str:
     return f"installs/{install_id}"
 
 
+def install_scratch(install_id: str) -> str:
+    """An install's /tmp: on disk, measured with what it installs, and gone when it ends."""
+    return f"installs/{install_id}.tmp"
+
+
 @dataclass(frozen=True)
 class Mount:
     folder: str                        # a folder the driver keeps, by name
@@ -50,7 +55,7 @@ class SandboxPlan:
     cpus: float
     memory_mb: int
     pids: int
-    tmp_mb: int | None                 # the size of an in-memory /tmp; None: one on disk, discarded with the sandbox
+    tmp_mb: int | None                 # the size of an in-memory /tmp; None: the plan mounts a folder there
     networked: bool                    # False: it is attached to no network at all
     stop_grace_s: int
 
@@ -121,12 +126,14 @@ def turn_plan(*, session_id: str, turn_id: str, install_id: str, image_id: str, 
 
 def install_plan(*, install_id: str, image_id: str, environment: Environment, proxy_token: str) -> SandboxPlan:
     """A package's `install`, run once for an image, under whatever names its harnesses have. It is given no
-    provider, no secret and no variable, and its own folder to write into."""
+    provider, no secret and no variable, its own folder to write into, and a /tmp on disk: both are measured
+    against the environment's disk limit while it runs."""
     return SandboxPlan(
         name=install_id, image=image_id, command=f"{contract.HARNESS}/install", args=(), workdir=contract.HARNESS,
         env={"HOME": "/tmp/home", "HG_HARNESS": contract.HARNESS,  # noqa: S108
              **_through_the_proxy(install_id, proxy_token)},
         mounts=(Mount(install_folder(install_id), contract.HARNESS, False),
+                Mount(install_scratch(install_id), "/tmp", False),  # noqa: S108
                 Mount(GIVEN_FOLDER, contract.GIVEN, True)),
         cpus=environment.cpus, memory_mb=environment.memory_mb, pids=environment.pids, tmp_mb=None,
         networked=True, stop_grace_s=contract.STOP_GRACE_S)

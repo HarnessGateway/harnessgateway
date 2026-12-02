@@ -15,7 +15,7 @@ from harnessgateway.domain.contract import PROXY_HOST, SANDBOX_UID
 from harnessgateway.domain.events import LINE_MAX
 from harnessgateway.domain.sandbox import SandboxPlan
 from harnessgateway.domain.snapshot import Manifest
-from harnessgateway.driver.base import ChunkStore, DriverError, OnLine, SandboxExit
+from harnessgateway.driver.base import ChunkStore, DriverError, Held, OnLine, SandboxExit
 from harnessgateway.driver.folders import LocalFolders
 from harnessgateway.driver.meter import Meter
 
@@ -32,9 +32,8 @@ def command(plan: SandboxPlan, *, name: str, volume: str, network: str, runtime:
     mounts = [part for mount in plan.mounts for part in (
         "--mount", f"type=volume,source={volume},target={mount.path},volume-subpath={FOLDERS}/{mount.folder},"
                    f"volume-nocopy{',readonly' if mount.read_only else ''}")]
-    # /tmp here is the sandbox's own: in memory and counted against its limit, or on disk and gone with it.
-    tmp = (["--tmpfs", f"/tmp:rw,exec,size={plan.tmp_mb}m"] if plan.tmp_mb is not None  # noqa: S108
-           else ["--volume", "/tmp"])  # noqa: S108
+    # /tmp here is the sandbox's own: in memory and counted against its limit, unless the plan mounts a folder there.
+    tmp = ["--tmpfs", f"/tmp:rw,exec,size={plan.tmp_mb}m"] if plan.tmp_mb is not None else []  # noqa: S108
     return [
         "docker", "run", "--quiet", "--name", name,
         "--init", "--env", "TINI_KILL_PROCESS_GROUP=1",     # a stop reaches everything the sandbox's program started
@@ -166,7 +165,7 @@ class DockerDriver:
                    chunks: ChunkStore) -> Manifest:
         return await self._folders.save(folders, parent, leave_out, chunks)
 
-    async def measure(self, folders: Mapping[str, str]) -> int:
+    async def measure(self, folders: Mapping[str, str]) -> Held:
         return await self._folders.measure(folders)
 
     async def remove(self, folder: str) -> None:

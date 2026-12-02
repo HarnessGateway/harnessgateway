@@ -38,6 +38,14 @@ class Measured:
 
 
 @dataclass(frozen=True)
+class Held:
+    """What folders hold now: the bytes of their files, and how many files, folders, and links there are."""
+
+    bytes: int = 0
+    entries: int = 0
+
+
+@dataclass(frozen=True)
 class SandboxExit:
     started: bool                              # False: the sandbox never ran; `error` says why
     exit_code: int | None = None
@@ -68,8 +76,9 @@ class Driver(Protocol):
         """A session's folders as a manifest, with every chunk it names kept. `parent` is what the folders were
         restored from: a file it explains need not be read again. `leave_out` are paths not worth saving."""
 
-    async def measure(self, folders: Mapping[str, str]) -> int:
-        """The bytes these folders hold now, while a sandbox may be writing to them."""
+    async def measure(self, folders: Mapping[str, str]) -> Held:
+        """What these folders hold now, while a sandbox may be writing to them. Nothing a sandbox does to its
+        folders meanwhile (a folder swapped for a link, say) makes this measure anything outside them."""
 
     async def remove(self, folder: str) -> None:
         """Forget a folder. Forgetting one that is not there is not an error."""
@@ -79,7 +88,8 @@ class Driver(Protocol):
 
     async def stop(self, name: str, grace_s: int) -> None:
         """Stop a sandbox by its plan's name: its program and everything that program started are told to end,
-        and are ended after `grace_s` seconds if they have not. Stopping what is not running is not an error."""
+        and are ended after `grace_s` seconds if they have not (at once, when that is 0). Stopping what is not
+        running is not an error."""
 
     async def discard(self, name: str) -> None:
         """Remove whatever is left of a sandbox whose runner is gone, running or not."""

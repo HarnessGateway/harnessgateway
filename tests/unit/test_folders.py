@@ -51,7 +51,8 @@ async def test_folders_are_saved_once_restored_whole_and_never_followed_out_of(t
     assert sorted(saved.entries) == ["mind/notes.md", "work/big.bin", "work/empty", "work/link", "work/run.sh", "work/src", "work/src/main.py"]
     assert saved.entries["work/link"].kind == "l" and b"not the agent's" not in b"".join(chunks.kept.values())
     assert len(saved.entries["work/big.bin"].hashes) == 2 and saved.entries["work/empty"].hashes == ()
-    assert await local.measure(FOLDERS) == saved.size() + 100           # the cache counts against the disk, saved or not
+    held = await local.measure(FOLDERS)                                 # the cache counts against the disk, saved or not
+    assert held.bytes == saved.size() + 100 and held.entries == len(saved.entries) + 3      # the cache, its file, and the pipe
     before = chunks.put_count
     again = await local.save(FOLDERS, saved, frozenset({"mind/.cache"}), chunks)
     assert again.dumps() == saved.dumps() and chunks.put_count == before        # nothing changed: nothing is read or sent
@@ -86,3 +87,32 @@ def test_a_manifest_describes_a_tree_that_can_be_written_out():
                   lambda: Manifest([folder, folder]), lambda: Manifest.loads("not json"), lambda: Manifest.loads('{"path": "work/a"}')):
         with pytest.raises(ManifestError):
             wrong()
+
+
+async def test_a_folder_swapped_for_a_link_while_it_is_looked_at_leads_nowhere(tmp_path: Path, monkeypatch):
+    # A sandbox is running while its folders are measured. It lists a folder, then swaps it for a link to somewhere
+    # that is not its own, hoping the platform (which is root) follows.
+    from harnessgateway.driver import folders as module
+    local, outside = LocalFolders(tmp_path / "folders"), tmp_path / "outside"
+    await local.restore(FOLDERS, Manifest(), Chunks())
+    work = local.path(FOLDERS["work"])
+    outside.mkdir()
+    (outside / "theirs.bin").write_bytes(b"x" * 5000)
+    (work / "own.txt").write_bytes(b"own")
+    (work / "swapped").mkdir()
+    (work / "swapped" / "inner.txt").write_bytes(b"12")
+    real_open, swaps = os.open, []
+
+    def swap_then_open(path, flags, mode=0o777, *, dir_fd=None):
+        if path == "swapped" and not swaps:        # between being listed and being opened: the folder is a link now
+            swaps.append(path)
+            (work / "swapped" / "inner.txt").unlink()
+            (work / "swapped").rmdir()
+            (work / "swapped").symlink_to(outside)
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+    monkeypatch.setattr(module.os, "open", swap_then_open)
+    held = await local.measure(FOLDERS)
+    assert swaps == ["swapped"] and held.bytes == 3                     # nothing outside the folder was measured
+    monkeypatch.undo()
+    saved = await local.save(FOLDERS, Manifest(), frozenset(), Chunks())
+    assert saved.entries["work/swapped"].kind == "l" and "work/swapped/theirs.bin" not in saved.entries

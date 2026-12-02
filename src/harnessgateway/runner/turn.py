@@ -1,17 +1,15 @@
 """Running one turn: install, restore, run, save, conclude."""
 
-import asyncio
 import json
 import logging
 import time
-from collections import deque
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
-from harnessgateway.domain.contract import CACHE, STARTUP_FAILED
+from harnessgateway.domain import contract
 from harnessgateway.domain.egress import Policy
-from harnessgateway.domain.events import LineError, RunOutput, storable
+from harnessgateway.domain.events import LineError, RunOutput
 from harnessgateway.domain.handover import NOTE_MAX, Ran, handover, note_path, pointer
 from harnessgateway.domain.outcome import Observed, decide
 from harnessgateway.domain.request import file_ids
@@ -25,51 +23,19 @@ from harnessgateway.domain.sandbox import (
     turn_policy,
 )
 from harnessgateway.domain.snapshot import Manifest, ManifestError
-from harnessgateway.driver.base import DriverError, SandboxExit
+from harnessgateway.driver.base import DriverError
 from harnessgateway.errors import Conflict, Refused
 from harnessgateway.ids import new_placeholder, new_token
 from harnessgateway.platform import Platform
+from harnessgateway.runner.guard import Record, Stop, guarded
 from harnessgateway.runner.installer import Installer, InstallFailed
 from harnessgateway.store.blobs import BlobMissing
 from harnessgateway.store.snapshots import Snapshot
-from harnessgateway.store.turns import LOG_MAX, Turn
+from harnessgateway.store.turns import Turn
 
 log = logging.getLogger(__name__)
 
 _MIB = 1024 * 1024
-_STOP_AGAIN_S = 1.0
-_MEASURE_EVERY_S = 2.0
-
-
-class _Log:
-    """The end of everything said about a turn: what its sandbox printed to standard error (its harness, the
-    agent, the environment's startup script), and what the platform noted."""
-
-    def __init__(self) -> None:
-        self._lines: deque[str] = deque()
-        self._size = 0
-
-    def add(self, text: str) -> None:
-        self._lines.append(storable(text))
-        self._size += len(text) + 1
-        while self._size > LOG_MAX and len(self._lines) > 1:
-            self._size -= len(self._lines.popleft()) + 1
-
-    def text(self) -> str:
-        return "\n".join(self._lines)[-LOG_MAX:]
-
-
-class _Stop:
-    """A request to stop a turn's sandbox, and why. The first reason given is the one that counts."""
-
-    def __init__(self) -> None:
-        self.reason: str | None = None
-        self.asked = asyncio.Event()
-
-    def ask(self, reason: str) -> None:
-        if self.reason is None:
-            self.reason = reason
-            self.asked.set()
 
 
 class _Failed(Exception):
@@ -94,7 +60,7 @@ class TurnRunner:
     def __init__(self, platform: Platform) -> None:
         self._platform = platform
         self._installer = Installer(platform)
-        self._stops: dict[str, _Stop] = {}
+        self._stops: dict[str, Stop] = {}
 
     def stop(self, turn_id: str, reason: str) -> None:
         """Ask for a turn that is running here to be stopped: `cancelled`, or `shutdown`."""
@@ -104,8 +70,8 @@ class TurnRunner:
     async def run(self, turn: Turn) -> Turn:
         """Take a claimed turn to its end. It never raises for what goes wrong inside the turn."""
         platform, org_id = self._platform, turn.org_id
-        stop = self._stops.setdefault(turn.id, _Stop())
-        record, output = _Log(), RunOutput()
+        stop = self._stops.setdefault(turn.id, Stop())
+        record, output = Record(), RunOutput()
         snapshot: Snapshot | None = None
         used: dict[str, Any] | None = None         # what its sandbox used; None while it has not started
         try:
@@ -114,6 +80,9 @@ class TurnRunner:
             if seen.started and turn.store:        # whatever happened inside, what it left is kept
                 snapshot = await self._save(ready, record)
                 seen = replace(seen, saved=snapshot is not None)
+                if snapshot is None:               # what could not be kept is not left on the disk: the session's
+                    for folder in session_folders(turn.session_id).values():      # next turn begins from what was
+                        await platform.driver.remove(folder)
         except _Failed as failure:
             record.add(str(failure))
             seen = failure.seen
@@ -195,18 +164,25 @@ class TurnRunner:
                 else await self._platform.snapshots.text(turn.org_id, note)
         return handover(past, turn.harness, notes)
 
-    async def _sandbox(self, ready: _Ready, stop: _Stop, output: RunOutput, record: _Log,
+    async def _sandbox(self, ready: _Ready, stop: Stop, output: RunOutput, record: Record,
                        ) -> tuple[Observed, dict[str, Any] | None]:
-        """Run the sandbox to its end, with its disk measured beside it, the time limit over it, and a stop
-        honoured. What was seen of it, and what it used: how long it ran, what it was allowed, and what its
-        driver measured; None when it never started."""
-        platform, turn, driver = self._platform, ready.turn, self._platform.driver
-        environment, folders = ready.resolved.environment, session_folders(ready.turn.session_id)
+        """Run the sandbox to its end, under its limits: its disk, its time, and how much it may print. What was
+        seen of it, and what it used: how long it ran, what it was allowed, and what its driver measured; None
+        when it never started."""
+        platform, turn = self._platform, ready.turn
+        environment = ready.resolved.environment
         invalid: list[str] = []
+        printed = 0
 
         async def on_stdout(text: str) -> None:
-            if invalid:
+            nonlocal printed
+            if invalid or stop.reason == "too_much_output":
                 return
+            printed += (len(text) if text.isascii() else len(text.encode())) + 1
+            if printed > contract.OUTPUT_MAX:
+                record.add(f"the turn printed more than {contract.OUTPUT_MAX // _MIB} MiB, which is the most one "
+                           "turn may print")
+                return stop.ask("too_much_output")
             try:
                 events = output.read(text)
             except LineError as error:
@@ -218,45 +194,17 @@ class TurnRunner:
         async def on_stderr(text: str) -> None:
             record.add(text)
 
-        async def measure() -> None:               # the session's folders, against the environment's disk limit
-            while True:
-                await asyncio.sleep(_MEASURE_EVERY_S)
-                held = await driver.measure(folders)
-                if held > environment.disk_mb * _MIB:
-                    record.add(f"the session's folders hold {held // _MIB} MiB, over the limit of "
-                               f"{environment.disk_mb} MiB")
-                    return stop.ask("out_of_disk")
-
-        async def limit() -> None:
-            await asyncio.sleep(environment.timeout_s)
-            stop.ask("timed_out")
-
-        async def enforce() -> None:               # keep asking until it has ended: a stop that arrives before
-            await stop.asked.wait()                # the sandbox exists must not be lost
-            while not sandbox.done():
-                await driver.stop(ready.plan.name, ready.plan.stop_grace_s)
-                await asyncio.sleep(_STOP_AGAIN_S)
-
         await platform.sessions.folders_hold(turn.org_id, turn.session_id, None)     # they are about to change
         began = time.monotonic()
-        if stop.reason is None:
-            sandbox = asyncio.create_task(driver.run(ready.plan, on_stdout, on_stderr))
-            guards = [asyncio.create_task(guard()) for guard in (measure, limit, enforce)]
-            try:
-                result = await sandbox
-            except DriverError as error:
-                result = SandboxExit(started=False, error=str(error))
-            finally:
-                for guard in guards:
-                    guard.cancel()
-                await asyncio.gather(*guards, return_exceptions=True)
-        else:
-            result = SandboxExit(started=True)     # stopped before it began
+        result = await guarded(platform.driver, ready.plan, folders=session_folders(turn.session_id),
+                               whose="the session's folders", disk_mb=environment.disk_mb,
+                               timeout_s=environment.timeout_s, stop=stop, on_stdout=on_stdout, on_stderr=on_stderr,
+                               note=record.add)
         await platform.usage.add(turn.org_id, **asdict(result.measured))
         if not result.started:
             record.add(f"the sandbox could not be started: {result.error}")
         # The startup script failed when the sandbox says so and the harness, which would have followed, said nothing.
-        startup_failed = bool(environment.scripts.startup and result.exit_code == STARTUP_FAILED
+        startup_failed = bool(environment.scripts.startup and result.exit_code == contract.STARTUP_FAILED
                               and output.terminal is None and output.events == 0)
         used = {"seconds": round(time.monotonic() - began, 3), "cpus": environment.cpus,
                 "memory_mb": environment.memory_mb, **asdict(result.measured)} if result.started else None
@@ -264,13 +212,13 @@ class TurnRunner:
                         startup_failed=startup_failed, exit_code=result.exit_code,
                         invalid_output=invalid[0] if invalid else None, terminal=output.terminal), used
 
-    async def _save(self, ready: _Ready, record: _Log) -> Snapshot | None:
+    async def _save(self, ready: _Ready, record: Record) -> Snapshot | None:
         """Snapshot the mind and the work. None when it could not be done."""
         platform, turn, environment = self._platform, ready.turn, ready.resolved.environment
         org_id = turn.org_id
         try:
             manifest = await platform.driver.save(
-                session_folders(turn.session_id), ready.parent, frozenset({f"mind/{CACHE}"}),
+                session_folders(turn.session_id), ready.parent, frozenset({f"mind/{contract.CACHE}"}),
                 platform.snapshots.chunks(org_id))
             if manifest.size() > environment.disk_mb * _MIB:
                 record.add(f"not saved: the session's folders hold {manifest.size() // _MIB} MiB, and the "
