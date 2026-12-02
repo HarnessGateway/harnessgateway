@@ -51,16 +51,14 @@ def key_from(secret: str, purpose: str) -> bytes:
 
 
 class TurnSealer:
-    """Seals for the runner. Whoever holds the public key seals; only whoever holds the private key opens. A
-    value sealed before there was one (by the installation's key, `before`) is still opened by whoever can open.
+    """Seals for the runner. Whoever holds the public key seals; only whoever holds the private key opens.
 
     Each value is sealed to a key of its own: a key pair made for it, agreed with the public key, and thrown
     away. So nothing a sealing process holds, or ever held, opens what it sealed."""
 
-    def __init__(self, public: bytes, private: bytes | None = None, before: Sealer | None = None) -> None:
+    def __init__(self, public: bytes, private: bytes | None = None) -> None:
         self.public = public
         self._private = X25519PrivateKey.from_private_bytes(private) if private is not None else None
-        self._before = before
 
     @classmethod
     def new(cls) -> tuple[bytes, bytes]:
@@ -89,17 +87,10 @@ class TurnSealer:
         if self._private is None:
             raise ValueError(f"the sealed value at {place} is opened by the runner alone")
         if not sealed.startswith(_FOR_THE_RUNNER):
-            if self._before is None:
-                raise ValueError(f"the sealed value at {place} was not sealed for the runner")
-            return self._before.open(sealed, *where)
+            raise ValueError(f"the sealed value at {place} was not sealed for the runner")
         try:
             raw = base64.b64decode(sealed[len(_FOR_THE_RUNNER):], validate=True)
             key = self._key(self._private.exchange(X25519PublicKey.from_public_bytes(raw[:_RAW])), raw[:_RAW])
             return key.decrypt(bytes(_NONCE), raw[_RAW:], "\x00".join(where).encode()).decode()
         except (InvalidTag, ValueError):
             raise ValueError(f"the sealed value at {place} does not open with the runner's key") from None
-
-
-def for_the_runner(sealed: str) -> bool:
-    """Whether a value was sealed for the runner, and not by the installation's key before there was one."""
-    return sealed.startswith(_FOR_THE_RUNNER)

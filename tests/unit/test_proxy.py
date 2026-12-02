@@ -8,7 +8,7 @@ import ssl
 import pytest
 
 from harnessgateway.domain.egress import BoundSecret
-from harnessgateway.domain.sealing import KeySealer, TurnSealer, for_the_runner, key_from
+from harnessgateway.domain.sealing import KeySealer, TurnSealer, key_from
 from harnessgateway.proxy.authority import Authority, new_authority, trust_bundle
 from harnessgateway.proxy.http import Head, put_secrets, read_head, refusal
 from harnessgateway.settings import ProxySettings, Settings, SettingsError
@@ -77,9 +77,9 @@ def test_a_sealed_value_opens_only_where_it_belongs_and_settings_are_checked_whe
             attempt()
     # A turn's secrets are sealed for the runner: whoever holds the public key seals, and only the runner opens.
     public, private = TurnSealer.new()
-    api, runner = TurnSealer(public), TurnSealer(public, private, before=sealer)
+    api, runner = TurnSealer(public), TurnSealer(public, private)
     kept = api.seal("sk-real", "org", "providers", "p", "key", "api.example.com")
-    assert for_the_runner(kept) and "sk-real" not in kept and kept != api.seal("sk-real", "org", "providers", "p", "key", "api.example.com")
+    assert kept.startswith("t1.") and "sk-real" not in kept and kept != api.seal("sk-real", "org", "providers", "p", "key", "api.example.com")
     assert runner.open(kept, "org", "providers", "p", "key", "api.example.com") == "sk-real" and runner.opens and not api.opens
     with pytest.raises(ValueError, match="opened by the runner alone"):
         api.open(kept, "org", "providers", "p", "key", "api.example.com")       # the process that sealed it cannot open it
@@ -88,9 +88,8 @@ def test_a_sealed_value_opens_only_where_it_belongs_and_settings_are_checked_whe
                     lambda: TurnSealer(*TurnSealer.new()).open(kept, "org", "providers", "p", "key", "api.example.com")):
         with pytest.raises(ValueError, match="does not open"):
             attempt()
-    assert runner.open(sealed, "org", "providers", "p", "key") == "sk-real" and not for_the_runner(sealed)       # sealed before there was one
-    with pytest.raises(ValueError, match="not sealed for the runner"):
-        TurnSealer(public, private).open(sealed, "org", "providers", "p", "key")
+    with pytest.raises(ValueError, match="not sealed for the runner"):       # there is one way a turn's secret is sealed: what the
+        runner.open(sealed, "org", "providers", "p", "key")                     # installation's own key sealed is not opened as one
     assert key_from("a long random secret", "one purpose") != key_from("a long random secret", "another") and len(key_from("s", "p")) == 32
     good = {"HG_DATABASE_URL": "postgresql://x", "HG_SECRET_KEY": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", "HG_PROXY_KEY": "k"}
     settings = Settings.from_env({**good, "HG_EXTENSIONS": "a:B, c:D"})

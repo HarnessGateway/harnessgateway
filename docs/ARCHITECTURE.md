@@ -157,8 +157,8 @@ One of each on one host is the community deployment. The same code runs as sever
 The image is the whole distribution: it prints the Compose file it is run with (`harnessgateway compose`) and a new
 installation's secrets (`harnessgateway secrets`), and `harnessgateway init` prints the first API key, once, to
 whoever runs it, and never into a log. An update is the same Compose command with a newer image: each process
-brings the schema up to date before it does anything, and the runner seals again whatever an earlier version
-sealed another way.
+brings the schema up to date before it does anything. That is within a major version: a major version is installed
+fresh, and the platform holds no code for an earlier one.
 
 ## Organizations
 

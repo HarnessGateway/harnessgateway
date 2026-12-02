@@ -14,7 +14,7 @@ from harnessgateway.domain.line import NONE, Line
 from harnessgateway.domain.package import read_archive, write_archive
 from harnessgateway.domain.resolve import Resolved, resolve
 from harnessgateway.domain.resources import KINDS, SINGULAR, VALUE_MAX, Environment, Harness, Provider
-from harnessgateway.domain.sealing import Sealer, for_the_runner
+from harnessgateway.domain.sealing import Sealer
 from harnessgateway.errors import Invalid, NotFound
 from harnessgateway.ids import check_name, new_id
 from harnessgateway.store.blobs import BlobStore
@@ -180,36 +180,13 @@ class Resources:
                     [name, org_id, name])
             await self._tell(conn, Change(f"{kind}.deleted", org_id, by, name))
 
-    def _opened(self, org_id: str, kind: str, name: str, secret: str, value: str, goes: tuple[str, ...]) -> str:
-        """One secret value, opened: as it is sealed now, to where it goes; or as it was sealed before 3.0."""
-        return self._sealer.open(value, org_id, kind, name, secret, *(goes if for_the_runner(value) else ()))
-
     async def secrets(self, org_id: str, kind: str, name: str) -> dict[str, str]:
         """A definition's secret values, opened. Only what the egress proxy is to be told ever asks, and only the
         runner can."""
         found = await self.get(org_id, kind, name)
         definition = KINDS[kind].load(found.spec)
-        return {secret: self._opened(org_id, kind, name, secret, value, definition.goes(secret))
+        return {secret: self._sealer.open(value, org_id, kind, name, secret, *definition.goes(secret))
                 for secret, value in found.sealed.items()}
-
-    async def reseal(self) -> int:
-        """Seal again, for the runner and to where each goes, every secret that was sealed before 3.0 by the
-        installation's key. How many. The runner does it when it starts: from then on no other process opens one."""
-        changed = 0
-        async with self._db.tx() as conn:
-            rows = await (await conn.execute("SELECT org_id, kind, name, spec, sealed FROM resources "
-                                             "WHERE sealed <> '{}' FOR UPDATE")).fetchall()
-            for row in rows:
-                old = {secret: value for secret, value in row["sealed"].items() if not for_the_runner(value)}
-                if not old:
-                    continue
-                definition, where = KINDS[row["kind"]].load(row["spec"]), (row["org_id"], row["kind"], row["name"])
-                again = {secret: self._sealer.seal(self._opened(*where, secret, value, ()), *where, secret,
-                                                   *definition.goes(secret)) for secret, value in old.items()}
-                await conn.execute("UPDATE resources SET sealed = %s WHERE org_id = %s AND kind = %s AND name = %s",
-                                   [Jsonb({**row["sealed"], **again}), *where])
-                changed += len(again)
-        return changed
 
     async def package(self, org_id: str, digest: str) -> bytes:
         return await self._blobs.get(package_key(org_id, digest))

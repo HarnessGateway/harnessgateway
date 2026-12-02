@@ -4,8 +4,8 @@ This page is everything needed to build the platform with no other context. It s
 promises, how each part works, which file holds which part, and in what order to build them. Where this page and
 the code disagree, this page is right and the code is a bug.
 
-It is version **3.0.0** of the open-source, self-hosted community edition, whose installations are upgraded in
-place since 2.0.0 (section 14.3). It is also the bottom of three layers, each a container image built on the one
+It is version **3.0.0** of the open-source, self-hosted community edition. 3.0.0 is installed fresh: nothing of
+an earlier major version is carried into it, and no code is kept for one (section 14.3). It is also the bottom of three layers, each a container image built on the one
 below it and each a package the core loads (section 15):
 
 | Layer | Repository | What it is |
@@ -550,7 +550,7 @@ it, so the API, which stores every secret a caller sends, can open none of them.
 belongs, **and to where it goes**: a provider's key to the hosts of its addresses, an environment's secret to its
 hosts, a request's credential to its server. A definition changed to send a kept secret somewhere else is refused
 until the secret is sent again, and one changed in the database, by whoever could write there and nothing more,
-does not open. What 2.x sealed under `HG_SECRET_KEY` alone is sealed again when the runner first starts. The
+does not open. A turn's secret is sealed this one way: a value sealed any other way is not opened as one. The
 installation's own sealer stays for what an edition seals and opens itself.
 
 ## 10. The three definitions
@@ -724,7 +724,8 @@ every folder a driver keeps begins with it, and every transaction on an organiza
 a caller makes carries who made it: a session's `owner`, a file's, a key's `subject`.
 
 The schema is numbered files, applied in order, all or nothing, under an advisory lock so one process changes it at
-a time. 2.0.0 had one, `0001_core.sql`; 3.0.0 adds `0002_secure.sql`. A released file is never edited: a change is a new file. Each applied file is recorded with its **owner**
+a time. 3.0.0 has one, `0001_core.sql`: a major version is installed fresh, and begins again with one file. Within
+a major version a released file is never edited: a change is a new file. Each applied file is recorded with its **owner**
 (`core`, or the name of the extension whose folder it is in), so two layers may each have a `0001_…` file. Before
 applying anything the platform checks the record against the files it has: when the record names a file of a loaded
 owner that this version does not have, the database was changed by a newer version, and the process refuses to
@@ -774,9 +775,8 @@ memory, so the same code runs as several of each.
   past their hour are collected; view links past their time are forgotten; and grants older than 25 hours are
   dropped.
 - **When the runner starts** it says what runs its sandboxes and how they are isolated (which `GET /v1/platform`
-  answers from), gives every sandbox the certificates it trusts, puts the packages that ship at its version's,
-  seals for itself what 2.x sealed, and removes folders kept where none are kept now. The API starts once a
-  runner has: it waits for the key it seals with.
+  answers from), gives every sandbox the certificates it trusts, and puts the packages that ship at its
+  version's. The API starts once a runner has: it waits for the key it seals with.
 - **Shutdown** stops running turns, saves them, and ends them.
 
 ### 14.1 Settings
@@ -829,15 +829,16 @@ the image from the checkout (`harnessgateway:dev`) and is used with the same `.e
 
 ### 14.3 Updating
 
-An installation is updated in place, from any 2.x to any later version, with its data:
+**A major version is installed fresh.** Nothing upgrades an installation of 2.x to 3.0.0, and the platform holds
+no code for an earlier major version: no schema file that alters its tables, no second way to open what it sealed.
+Within a major version an installation is updated in place, from any 3.x to any later 3.x, with its data:
 
 ```sh
 docker run --rm "$new" harnessgateway compose > compose.yaml && docker compose up --detach --wait
 ```
 
 Each process applies the schema files it has that the database has not (section 13) before it does anything, and
-the runner puts the packages that ship at its version's (section 10) and seals again what an earlier version
-sealed (section 9). The version that was running is stopped before the new one
+the runner puts the packages that ship at its version's (section 10). The version that was running is stopped before the new one
 starts, so an old version never runs on a new schema; and one started by mistake on a newer database refuses to
 start. Moving to an edition is the same two commands with the edition's image, and its settings added to `.env`.
 What an update asks of whoever runs the platform, beyond those two commands, is said in that version's entry in
@@ -1112,7 +1113,7 @@ What must hold, and which test holds it:
 | One session's sandbox has no route to another's | `e2e/turns.py` |
 | A turn and an install run under the same limits: disk, time, and, for a turn, what it may print; a limit that is passed ends the sandbox at once | `integration/test_turns.py`, `e2e/turns.py` |
 | A folder swapped for a link while it is measured leads nowhere | `unit/test_folders.py` |
-| The API seals a turn's secrets and cannot open one; a secret is sealed to where it goes, and one moved in the database does not open; what 2.x sealed is sealed again | `unit/test_proxy.py`, `integration/test_boundaries.py` |
+| The API seals a turn's secrets and cannot open one; a secret is sealed to where it goes, and one moved in the database does not open; a value sealed any other way is not opened as a turn's secret | `unit/test_proxy.py`, `integration/test_boundaries.py` |
 | The API holds no socket, no folder of a sandbox's, and no proxy key; the proxy holds no database address and no sealing key | `unit/test_cli.py`, `e2e/install.sh` |
 | Every check names what is done and what it is done to; a list holds only what passes; reading a definition opens nothing of what it holds; each noun opens only its own view of a session | `integration/test_boundaries.py`, `integration/test_extensions.py` |
 | A view link ends with its time, or with the key it was made with | `integration/test_api.py` |
@@ -1124,8 +1125,8 @@ What must hold, and which test holds it:
 
 What a turn is, what a package is, the Responses API, the session, and the handover are unchanged. What changes is
 that every boundary is explicit: what a sandbox may reach, what a secret may be sent to, what a caller may do to
-which thing, and what each part of the platform holds. An installation of 2.x is updated in place (section 14.3);
-`CHANGELOG.md` says what that asks of whoever runs it.
+which thing, and what each part of the platform holds. 3.0.0 is installed fresh (section 14.3): this table is for
+whoever knew 2.0.1, and nothing in the platform is there for an installation of it.
 
 | | 2.0.1 | 3.0.0 |
 |---|---|---|

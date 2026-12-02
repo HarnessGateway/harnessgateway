@@ -34,9 +34,9 @@ that has no gVisor (a laptop with Docker Desktop, say), the runner's log says so
 add `HG_RUNTIME=runc` to `.env` before the third command, which says that sandboxes share the host's kernel. That
 is for development and for code you trust.
 
-**To update**, run the first command with the new image and `docker compose up --detach --wait`. The schema is
-brought up to date before anything is served, the data stays, and a version started by mistake on a database a
-later one changed refuses to start.
+**To update** within 3.x, run the first command with the new image and `docker compose up --detach --wait`. The
+schema is brought up to date before anything is served, the data stays, and a version started by mistake on a
+database a later one changed refuses to start. A major version is installed fresh: nothing upgrades 2.x to 3.0.0.
 
 It is one image run three times, and PostgreSQL. Each process is given what its work needs, and nothing else:
 

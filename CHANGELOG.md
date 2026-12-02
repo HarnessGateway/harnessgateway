@@ -9,21 +9,20 @@ Every boundary is explicit: what a sandbox may reach, what a secret may be sent 
 thing, and what each part of the platform holds. A session carries state from turn to turn, to any environment,
 harness, provider, or model, and never authority: everything a turn may do is granted to that turn alone.
 
-**An installation of 2.x is updated in place**, by the two commands of an update, with its data. This is a major
-version because it asks three things of whoever runs one:
+**3.0.0 is installed fresh**: an installation of 2.x is not upgraded, and the platform holds no code for one. Its
+schema is one file again, a turn's secret is sealed one way, and nothing reads what 2.x stored. Three things are
+different for whoever ran 2.x:
 
-1. **On a host without gVisor, add `HG_RUNTIME=runc` to `.env`** before starting. Sandboxes are isolated from the
-   host's kernel by gVisor, and the platform now starts none without it unless the installation says its sandboxes
+1. **On a host without gVisor, `HG_RUNTIME=runc` goes in `.env`** before starting. Sandboxes are isolated from the
+   host's kernel by gVisor, and the platform starts none without it unless the installation says its sandboxes
    share that kernel. The runner's log says so, and what to install instead.
-2. **Use `api` where you used `serve`**: `docker compose exec api harnessgateway init`, `docker compose logs api
-   runner`. The Compose file now runs three processes.
-3. **Give a limited key its new actions.** A key with scopes is not widened by an update: one that read a session's
-   turns or made a view link with `sessions.read` now needs `responses.read` or `containers.read`, and one that
-   read what a provider or an environment holds needs `definitions.read`. A key with no scopes is unchanged.
+2. **`api` is where `serve` was**: `docker compose exec api harnessgateway init`, `docker compose logs api
+   runner`. The Compose file runs three processes.
+3. **A limited key names the new actions.** A session's turns are `responses.read`, its files and its view link
+   `containers.read`, and what a provider or an environment holds `definitions.read`.
 
-`HG_PROXY_KEY` is no longer free to change: with the sealing key, it is what the runner opens every secret with.
-The first sessions after the update restore their folders from their snapshots, and each harness is installed
-once more.
+`HG_PROXY_KEY` is not free to change once an installation has secrets: with the sealing key, it is what the runner
+opens every one with.
 
 **What a sandbox may reach**
 
@@ -39,7 +38,7 @@ once more.
 - **Each sandbox has a network of its own**, with the proxy and nothing else, cut from `HG_SANDBOX_SUBNET`
   (`198.18.0.0/16`). One session's sandbox could reach anything another's listened on; it now has no route there.
 - **A new environment reaches nothing until a host is named**: `package_managers` is off unless it says so. The
-  environments you have are as they were. The `default` environment that ships stays open, for the builder.
+  `default` environment that ships stays open, for the builder.
 - One sandbox holds at most 256 connections through the proxy at once.
 
 **What a turn may use**
@@ -59,7 +58,7 @@ once more.
 - **`api` and `runner` replace `serve`.** The API takes requests: it has no Docker socket, no sandbox's folder, no
   capability, and a root it cannot write. The runner runs turns and takes no request. Each has a memory limit.
 - **The API cannot open a secret.** A turn's secrets are sealed for the runner; the API seals what a caller sends
-  and can open none of it. What 2.x sealed is sealed again when the runner first starts.
+  and can open none of it.
 - **A secret is sealed to where it goes.** Moving a provider to another host, or changing an environment secret's
   hosts, asks for the secret again; a definition changed in the database no longer opens it.
 - **A view link ends with the key that made it**, as well as with its hour. Nothing signs it.

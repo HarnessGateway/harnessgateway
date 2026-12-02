@@ -18,9 +18,6 @@ _AFTER_STARTUP = (f'{contract.STARTUP} 1>&2 || {{ echo "the startup script exite
                   f"exit {contract.STARTUP_FAILED}; }}; exec {contract.HARNESS}/run")
 
 
-LEGACY_FOLDERS = ("sessions", "turns", "installs")     # where folders were kept before they were kept by organization
-
-
 def session_folders(org_id: str, session_id: str) -> dict[str, str]:
     """A session's two folders, by the root a snapshot knows each as. Everything a driver keeps for an
     organization is under that organization's own folder."""

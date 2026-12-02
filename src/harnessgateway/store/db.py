@@ -165,7 +165,8 @@ class Database:
     async def migrate(self, folders: Sequence[tuple[str, Path]] = ((CORE, SCHEMA),)) -> list[str]:
         """Apply every schema file not yet applied: each owner's folder in the order given, its files by name. All
         or nothing. Each file is recorded with its owner, so two owners may each have a file of one name. A
-        released file is never edited: installations are updated in place, so a change is a new file.
+        released file is never edited within a major version: its installations are updated in place, so a change
+        is a new file. A major version is installed fresh, and begins again with one.
 
         NewerDatabase when the record names a file of one of these owners that its folder does not hold: a later
         version changed the schema, and this one must not run on it. An owner that is not among these is left

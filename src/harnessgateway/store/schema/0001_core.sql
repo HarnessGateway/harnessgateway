@@ -75,6 +75,7 @@ CREATE INDEX files_owner ON files (org_id, owner, id DESC);
 CREATE TABLE sessions (
     id                   text PRIMARY KEY,
     org_id               text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
+    owner                text NOT NULL,                 -- whoever started it: a session is its starter's
     head_turn_id         text,
     forked_from_turn_id  text,
     folder_snapshot_id   text,                         -- what its folders hold, where a driver keeps them; NULL: unknown
@@ -83,6 +84,26 @@ CREATE TABLE sessions (
     last_active_at       timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX sessions_active ON sessions (org_id, last_active_at DESC);
+CREATE INDEX sessions_owner ON sessions (org_id, owner, last_active_at DESC);
+
+-- A link to a session's files, by a hash of its token: whose it is, the key it was made with, and until when. It
+-- opens nothing once that key is revoked or past its time, and nothing signs it: there is no key to keep.
+CREATE TABLE views (
+    token_hash  text PRIMARY KEY,
+    org_id      text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
+    session_id  text NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    subject     text NOT NULL,                             -- who made it
+    key_id      text,                                      -- the API key they made it with; NULL: they came with none
+    expires_at  timestamptz NOT NULL
+);
+CREATE INDEX views_expiry ON views (expires_at);
+
+-- Folders whose session is gone: the process that deletes a session holds no folder, so it says which to remove
+-- here, in the transaction that deletes the session, and the runner removes them.
+CREATE TABLE removals (
+    folder  text PRIMARY KEY,
+    at      timestamptz NOT NULL DEFAULT now()
+);
 
 -- A turn is one Responses request. The waiting ones are the queue; a runner takes one and keeps saying it is alive.
 CREATE TABLE turns (
@@ -152,18 +173,21 @@ CREATE TABLE snapshots (
 );
 CREATE INDEX snapshots_session ON snapshots (org_id, session_id);
 
--- What an organization used, a row a day: its lifetime is their sum, and any period a range of them. Processor
+-- What an organization used, a row a day for each who and key: its lifetime is their sum, and any period a range
+-- of them. Processor
 -- time and memory are its sandboxes', as their driver measured them; the bytes are those through the egress
 -- proxy; storage is what it held in the blob store, times how long.
 CREATE TABLE usage (
     org_id                text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
     day                   date NOT NULL,
+    subject               text NOT NULL DEFAULT '',     -- whose use it was, and the API key they came with: '' where it
+    key_id                text NOT NULL DEFAULT '',     -- is nobody's in particular (what is stored, a shared install)
     cpu_seconds           double precision NOT NULL DEFAULT 0,
     memory_byte_seconds   double precision NOT NULL DEFAULT 0,
     network_in_bytes      bigint NOT NULL DEFAULT 0,
     network_out_bytes     bigint NOT NULL DEFAULT 0,
     storage_byte_seconds  double precision NOT NULL DEFAULT 0,
-    PRIMARY KEY (org_id, day)
+    PRIMARY KEY (org_id, day, subject, key_id)
 );
 
 -- What one running sandbox (a turn's, or an install's) may reach, for as long as it runs. The policy is sealed:

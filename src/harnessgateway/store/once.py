@@ -11,7 +11,7 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from harnessgateway.domain.sealing import KeySealer, Sealer, TurnSealer, for_the_runner, key_from
+from harnessgateway.domain.sealing import KeySealer, Sealer, TurnSealer, key_from
 from harnessgateway.settings import SettingsError
 from harnessgateway.store.db import Database
 
@@ -44,15 +44,6 @@ class Once:
                                [name, Jsonb(sealed)])
         return json.loads(sealer.open(await self.said(name), "platform", name))
 
-    async def resealed(self, name: str, sealer: TurnSealer) -> bool:
-        """Seal again, for the runner, what is kept sealed under `name` by the installation's own key, as it was
-        before 3.0. Whether anything was. From then on only the runner opens it."""
-        kept = await self.said(name)
-        if kept is None or for_the_runner(kept):
-            return False
-        await self.say(name, sealer.seal(sealer.open(kept, "platform", name), "platform", name))
-        return True
-
     async def turn_sealer(self, own: Sealer, proxy_key: str | None) -> TurnSealer:
         """The sealer of a turn's secrets, for this process. The runner, which holds the proxy's key, makes the
         pair the first time and opens with it: the private key is kept sealed twice, by a key made from the
@@ -81,4 +72,4 @@ class Once:
         except ValueError:
             raise SettingsError("the key a turn's secrets are opened with does not open: HG_PROXY_KEY or the sealing "
                                 "key is not the one this installation's secrets were sealed under") from None
-        return TurnSealer(base64.b64decode(await self.said(PUBLIC)), private, before=own)
+        return TurnSealer(base64.b64decode(await self.said(PUBLIC)), private)

@@ -18,7 +18,7 @@ from harnessgateway import __version__, defaults
 from harnessgateway.api.app import internal_app, public_app
 from harnessgateway.domain import contract
 from harnessgateway.domain.change import HOST, PLATFORM
-from harnessgateway.domain.sandbox import GIVEN_FOLDER, LEGACY_FOLDERS
+from harnessgateway.domain.sandbox import GIVEN_FOLDER
 from harnessgateway.driver.base import Driver
 from harnessgateway.extensions import Extensions
 from harnessgateway.ids import DEFAULT_ORG
@@ -28,7 +28,7 @@ from harnessgateway.runner.housekeeping import housekeeping
 from harnessgateway.runner.runner import Runner
 from harnessgateway.settings import Settings, SettingsError
 from harnessgateway.store.db import CORE, SCHEMA, Database
-from harnessgateway.store.once import AUTHORITY, RUNTIME, Once
+from harnessgateway.store.once import RUNTIME, Once
 
 log = logging.getLogger(__name__)
 INCOMING = "blobs/.incoming"                   # on the data volume: where the API takes an upload in
@@ -119,9 +119,8 @@ async def api(settings: Settings) -> None:
 
 
 async def starting(platform: Platform) -> None:
-    """What the runner does before it runs anything: it says what runs its sandboxes, gives every sandbox the
-    certificates it trusts, puts the packages that ship at this version's, seals for itself what was sealed
-    before 3.0, and removes the folders that were kept where none are kept now."""
+    """What the runner does before it runs anything: it says what runs its sandboxes, makes the place an upload
+    arrives, gives every sandbox the certificates it trusts, and puts the packages that ship at this version's."""
     isolation = await platform.driver.isolation()
     log.info("HarnessGateway %s: the runner, driver %s, isolation %s", __version__, platform.driver.name, isolation)
     if isolation == "none":
@@ -129,15 +128,10 @@ async def starting(platform: Platform) -> None:
                     "trusted code only. Install gVisor (runsc) to isolate them.")
     await platform.once.say(RUNTIME, {"driver": platform.driver.name, "isolation": isolation})
     await asyncio.to_thread((platform.settings.data / INCOMING).mkdir, parents=True, exist_ok=True)
-    again = int(await platform.once.resealed(AUTHORITY, platform.turn_sealer))
     certificate, _ = await platform.authority()
     await platform.driver.fill(GIVEN_FOLDER, given(certificate))
     for org_id in await platform.orgs.all():       # the packages that ship follow the platform: each is this version's
         await defaults.packages(platform, org_id, by=PLATFORM)
-    if again := again + await platform.resources.reseal():
-        log.info("%d secrets sealed before 3.0 are now sealed for the runner, each to where it goes", again)
-    for folder in LEGACY_FOLDERS:
-        await platform.driver.remove(folder)
 
 
 async def runner(settings: Settings) -> None:

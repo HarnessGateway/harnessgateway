@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 
 from harnessgateway.api import files as files_api
 from harnessgateway.api.app import internal_app
-from harnessgateway.domain.sealing import KeySealer, for_the_runner
+from harnessgateway.domain.sealing import KeySealer
 from harnessgateway.driver.base import DriverError
 from harnessgateway.errors import Invalid
 from harnessgateway.platform import Platform
@@ -42,7 +42,7 @@ async def test_the_api_seals_a_turns_secrets_and_only_the_runner_opens_them(plat
         await made.driver.isolation()
     await api.resources.apply(ORG, "providers", "claude", PROVIDER, by=BY)                 # taken by the API, as a caller sends it
     sealed = (await api.resources.get(ORG, "providers", "claude")).sealed["key"]
-    assert for_the_runner(sealed) and "sk-real" not in sealed
+    assert sealed.startswith("t1.") and "sk-real" not in sealed
     for attempt in (lambda: api.resources.secrets(ORG, "providers", "claude"), api.authority):
         with pytest.raises(ValueError, match="opened by the runner alone"):                 # not its key, and not the authority's
             await attempt()
@@ -113,24 +113,17 @@ async def test_a_secret_is_sealed_to_where_it_goes_and_goes_nowhere_else(platfor
         await resources.secrets(ORG, "environments", "prod")
 
 
-async def test_what_was_sealed_before_is_sealed_again_for_the_runner_when_it_starts(platform: Platform, db: Database, tmp_path: Path):
-    await platform.resources.apply(ORG, "providers", "old", PROVIDER, by=BY)
-    before = KeySealer(platform.settings.secret_key).seal("sk-before", ORG, "providers", "old", "key")      # as 2.x sealed one
-    await db.run(None, "UPDATE resources SET sealed = %s WHERE name = 'old'", [Jsonb({"key": before})])
-    assert await platform.resources.secrets(ORG, "providers", "old") == {"key": "sk-before"}                # still opened, by the runner
-    assert await platform.resources.reseal() == 1 and await platform.resources.reseal() == 0
-    again = (await platform.resources.get(ORG, "providers", "old")).sealed["key"]
-    assert for_the_runner(again) and await platform.resources.secrets(ORG, "providers", "old") == {"key": "sk-before"}
-    with pytest.raises(ValueError):                            # and now sealed to where it goes, as every secret is
-        platform.turn_sealer.open(again, ORG, "providers", "old", "key")
-    # The installation's authority is a turn's secret too: one that 2.x made is sealed again, and the API cannot open it.
-    made = '["a certificate", "its private key"]'
-    await platform.once.say("authority", KeySealer(platform.settings.secret_key).seal(made, "platform", "authority"))
-    assert await platform.authority() == ("a certificate", "its private key")                                # still opened, by the runner
-    assert await platform.once.resealed("authority", platform.turn_sealer) and not await platform.once.resealed("authority", platform.turn_sealer)
-    assert for_the_runner(await platform.once.said("authority")) and await platform.authority() == ("a certificate", "its private key")
-    with pytest.raises(ValueError):
-        KeySealer(platform.settings.secret_key).open(await platform.once.said("authority"), "platform", "authority")
+async def test_a_turns_secret_is_sealed_one_way_and_nothing_sealed_another_way_is_opened_as_one(platform: Platform, db: Database):
+    await platform.resources.apply(ORG, "providers", "other", PROVIDER, by=BY)
+    own = KeySealer(platform.settings.secret_key).seal("sk-other", ORG, "providers", "other", "key")      # by the installation's own key
+    await db.run(None, "UPDATE resources SET sealed = %s WHERE name = 'other'", [Jsonb({"key": own})])
+    with pytest.raises(ValueError, match="not sealed for the runner"):       # no second way in is kept: not for the runner, and
+        await platform.resources.secrets(ORG, "providers", "other")          # not for a version before this one
+    await platform.once.say("authority", KeySealer(platform.settings.secret_key).seal('["a certificate", "its key"]', "platform", "authority"))
+    with pytest.raises(ValueError, match="not sealed for the runner"):
+        await platform.authority()
+    for gone in ("reseal", "resealed"):                        # and nothing seals again what an earlier version sealed: 3.0.0 is
+        assert not hasattr(platform.resources, gone) and not hasattr(platform.once, gone)      # installed fresh
 
 
 async def test_every_check_names_what_is_done_and_what_it_is_done_to_and_a_list_holds_only_what_passes(db: Database, tmp_path: Path):
