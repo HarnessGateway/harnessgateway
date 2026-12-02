@@ -99,7 +99,7 @@ class Turns:
         its parent's session as it was, and it is no change of anyone's: it is not told. The request's credentials
         are kept sealed beside it until the turn ends."""
         turn_id, line, org_id, stored = new_id("response"), resolved.line, who.org_id, request.get("store") is not False
-        sealed = {secret.placeholder: {"hosts": list(secret.hosts), "value": self._sealer.seal(
+        sealed = {secret.placeholder: {"hosts": list(secret.hosts), "tls": secret.tls, "value": self._sealer.seal(
             secret.value, org_id, "turns", turn_id, secret.placeholder)} for secret in credentials}
         async with self._db.tx(org_id) as conn:
             session_id = None
@@ -144,7 +144,7 @@ class Turns:
         row = await self._db.one(turn.org_id, "SELECT credentials FROM turns WHERE org_id = %s AND id = %s",
                                  [turn.org_id, turn.id])
         return tuple(BoundSecret(tuple(kept["hosts"]), self._sealer.open(
-            kept["value"], turn.org_id, "turns", turn.id, placeholder), placeholder)
+            kept["value"], turn.org_id, "turns", turn.id, placeholder), placeholder, tls=kept["tls"])
             for placeholder, kept in (row["credentials"] if row else {}).items())
 
     async def chain(self, org_id: str, turn_id: str) -> list[Turn]:

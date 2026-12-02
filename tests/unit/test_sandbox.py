@@ -27,6 +27,12 @@ def test_a_turns_plan_gives_the_sandbox_its_folders_its_variables_and_placeholde
     assert key == "hgs_0" and placeholders == {"DB": "hgs_1"}
     assert [(secret.value, secret.hosts, secret.header) for secret in bound] == [
 ("sk-real", ("api.example.com:8443", "chat.example.com"), None), ("db-secret", ("db.example.com",), "X-Key")]      # the key, to its provider at any of its APIs
+    assert all(secret.tls for secret in bound)     # each goes over TLS, as its address says, and no other way
+    local = resolve(Line.parse("dev/agent/local/m"), found.environment, found.harness, Provider.load(
+        {"apis": {"anthropic": "https://api.example.com", "openai-chat": "http://model.internal:11434/v1"}}))
+    served, _, held = bind_secrets(local, provider_key="sk-real", environment_secrets={"DB": "db-secret"}, new_placeholder=lambda: "hgs_k")
+    assert [(secret.hosts, secret.tls, secret.placeholder) for secret in served[:2]] == [       # one key, bound once for
+        (("api.example.com",), True, held), (("model.internal:11434",), False, held)]           # each way it is spoken
     plan = turn_plan(session_id="sess_1", turn_id="resp_1", install_id="inst_1", image_id="sha256:abc", resolved=found,
                      proxy_token="tok", provider_key=key, placeholders=placeholders)
     assert (plan.name, plan.command, plan.args, plan.workdir, plan.networked) == ("sess_1", "/harness/run", (), "/work", True)

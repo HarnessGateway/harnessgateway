@@ -71,13 +71,17 @@ def bind_secrets(resolved: Resolved, *, provider_key: str | None, environment_se
                  new_placeholder: Callable[[], str]) -> tuple[tuple[BoundSecret, ...], dict[str, str], str]:
     """Every secret a turn may use, bound to where it may go and to the placeholder its sandbox holds for it.
     Returns them, the variables that carry each placeholder, and the provider key's placeholder (empty when the
-    provider has no key). The provider's key goes to the provider, at whichever of its APIs is used."""
+    provider has no key). The provider's key goes to the provider, at whichever of its APIs is used, as that API's
+    address says it is spoken to: over TLS, or plainly for one at an http:// address. An environment's secret
+    goes over TLS alone."""
     environment, provider = resolved.environment, resolved.provider
     bound, variables, key_placeholder = [], {}, ""
     if provider and provider_key:
         key_placeholder = new_placeholder()
-        bound.append(BoundSecret(tuple(dict.fromkeys(provider.host(api) for api in provider.apis)), provider_key,
-                                 key_placeholder))
+        for tls in (True, False):
+            hosts = tuple(dict.fromkeys(provider.host(api) for api in provider.apis if provider.over_tls(api) == tls))
+            if hosts:
+                bound.append(BoundSecret(hosts, provider_key, key_placeholder, tls=tls))
     for name, declared in environment.secrets.items():
         variables[name] = new_placeholder()
         bound.append(BoundSecret(declared.hosts, environment_secrets[name], variables[name], declared.header,

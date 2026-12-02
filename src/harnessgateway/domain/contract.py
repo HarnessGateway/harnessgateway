@@ -23,6 +23,7 @@ STARTUP_FAILED = 78                            # what a sandbox exits with when 
 INSTALL_TIMEOUT_S = 900                        # how long a package's install may take
 STOP_GRACE_S = 15                              # how long a stopped turn is given to end
 CACHE = ".cache"                               # under the mind: never saved with a session, as its name says
+CONNECTIONS_MAX = 256                          # the connections one sandbox may hold through the proxy at once
 
 PROXY_HOST = "egress"                          # the egress proxy's name on the sandbox network
 PROXY_PORT = 8080

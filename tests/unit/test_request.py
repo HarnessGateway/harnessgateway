@@ -92,6 +92,8 @@ def test_a_requests_credentials_are_bound_to_the_server_they_were_sent_for():
     cleaned, bound = without_credentials(body, lambda: next(made))
     assert [(secret.value, secret.hosts, secret.placeholder) for secret in bound] == [
         ("tok", ("mcp.example.com",), "hgs_0"), ("key", ("mcp.example.com",), "hgs_1"), ("other", ("tools.internal:8765",), "hgs_2")]
+    # Each goes as its server's address says the server is spoken to: over TLS, or plainly for an http:// one.
+    assert [secret.tls for secret in bound] == [True, True, False]
     assert [tool.get("authorization") for tool in cleaned["tools"]] == ["hgs_0", None, "hgs_3", None]       # one with nowhere to go is forgotten
     assert cleaned["tools"][0]["headers"] == {"X-Key": "hgs_1"} and cleaned["tools"][3] == tools[3] and body["tools"] == tools
     assert without_credentials(BODY, lambda: next(made)) == (BODY, [])

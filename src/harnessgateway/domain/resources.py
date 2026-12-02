@@ -79,6 +79,10 @@ class Provider(Definition):
         url = urlsplit(self.apis[api])     # type: ignore[index]  # `api` is one of its keys
         return str(HostEntry(str(url.hostname), url.port))
 
+    def over_tls(self, api: str) -> bool:
+        """Whether `api` is served over TLS: how its key may be sent there, and the only way it is."""
+        return urlsplit(self.apis[api]).scheme == "https"     # type: ignore[index]
+
     def secret_names(self) -> tuple[str, ...]:
         return ("key",)
 
