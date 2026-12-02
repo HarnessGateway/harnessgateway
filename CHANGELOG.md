@@ -78,6 +78,10 @@ opens every one with.
 For whoever writes a driver: `measure` returns `Held` (bytes and entries), a stop with a grace of 0 ends a sandbox
 at once, and an install's plan mounts its own `/tmp`. `harnessgateway.edition` adds `On` and `Held`.
 
+Both narrated videos are recorded again on this version, on a real provider: `docs/walkthrough.mp4` now shows what
+holds an agent in, tried from inside a sandbox, and `docs/onboarding.mp4` the four containers, a build the platform
+refuses and the builder then fixes, and one session moved across two environments and three harnesses.
+
 ## 2.0.1
 
 - A test of view links no longer fails one run in 256: it changed a link by giving its signature the last two
