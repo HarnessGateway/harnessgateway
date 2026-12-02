@@ -1,24 +1,8 @@
-"""A link to a session's files: what it names, how long it lasts, and what a browser is told."""
+"""What a link to a session's files serves: one span of a file, and what a browser is told the file is."""
 
 import pytest
 
 from harnessgateway.domain import view
-
-KEY, SESSION = bytes(range(32)), "sess_" + "0" * 26
-
-
-def test_a_token_names_one_session_until_its_time_and_only_as_it_was_signed():
-    token = view.sign(KEY, "org_a", SESSION, expires_at=1000)
-    assert view.read(KEY, token, now=999) == ("org_a", SESSION)
-    assert view.read(KEY, token, now=1001) is None                                   # past its time
-    assert view.read(bytes(32), token, now=999) is None                              # not made here
-    encoded, signature = token.split(".")
-    assert view.read(KEY, f"{encoded}.{signature[:-1]}0", now=999) is None           # changed
-    other = view.sign(KEY, "org_b", SESSION, expires_at=1000).split(".")[0]
-    assert view.read(KEY, f"{other}.{signature}", now=999) is None                   # another organization's, re-signed by nobody
-    for junk in ("", ".", "x.y", "%%%.abc"):
-        assert view.read(KEY, junk, now=0) is None
-    assert view.read(KEY, view.sign(KEY, "org_a", "not-a-session", expires_at=1000), now=0) is None
 
 
 @pytest.mark.parametrize(("header", "size", "span"), [

@@ -81,7 +81,7 @@ class TurnRunner:
                 snapshot = await self._save(ready, record)
                 seen = replace(seen, saved=snapshot is not None)
                 if snapshot is None:               # what could not be kept is not left on the disk: the session's
-                    for folder in session_folders(turn.session_id).values():      # next turn begins from what was
+                    for folder in session_folders(org_id, turn.session_id).values():      # next turn begins there
                         await platform.driver.remove(folder)
         except _Failed as failure:
             record.add(str(failure))
@@ -93,7 +93,7 @@ class TurnRunner:
         finally:
             self._stops.pop(turn.id, None)
             await platform.grants.end(turn.id)
-            await platform.driver.remove(turn_folder(turn.id))
+            await platform.driver.remove(turn_folder(org_id, turn.id))
         said = output.terminal
         try:
             final = await platform.turns.conclude(
@@ -117,7 +117,7 @@ class TurnRunner:
         except (Refused, DriverError) as error:
             raise _Failed("sandbox_failed", str(error)) from None
         try:
-            install_id = await self._installer.ensure(org_id, resolved, image_id)
+            install_id = await self._installer.ensure(org_id, resolved, image_id, by=turn.principal, key=turn.key_id)
         except InstallFailed as error:
             raise _Failed("install_failed", f"install failed:\n{error}") from None
         environment = resolved.environment
@@ -134,8 +134,9 @@ class TurnRunner:
             parent = await platform.snapshots.manifest(org_id, parent_snapshot)
             inputs["handover.txt"] = (await self._handover(turn, chain, parent)).encode()
             if not chain or session.folder_snapshot_id != parent_snapshot:       # the folders hold something else
-                await driver.restore(session_folders(turn.session_id), parent, platform.snapshots.chunks(org_id))
-            await driver.fill(turn_folder(turn.id), inputs, executable=["startup.sh"], streams={
+                await driver.restore(session_folders(org_id, turn.session_id), parent,
+                                     platform.snapshots.chunks(org_id))
+            await driver.fill(turn_folder(org_id, turn.id), inputs, executable=["startup.sh"], streams={
                 f"files/{file.id}/{file.filename}": platform.files.content(org_id, file.id) for file in files})
         except (Refused, ManifestError, BlobMissing, DriverError, OSError) as error:
             raise _Failed("restore_failed", f"restore failed: {error}") from None
@@ -148,8 +149,8 @@ class TurnRunner:
         proxy_token = new_token()
         may_reach = await platform.extensions.egress(org_id, turn_policy(resolved))
         await platform.grants.put(Policy(org_id, turn.id, line.environment, may_reach, bound), proxy_token)
-        plan = turn_plan(session_id=turn.session_id, turn_id=turn.id, install_id=install_id, image_id=image_id,
-                         resolved=resolved, proxy_token=proxy_token, provider_key=provider_key,
+        plan = turn_plan(org_id=org_id, session_id=turn.session_id, turn_id=turn.id, install_id=install_id,
+                         image_id=image_id, resolved=resolved, proxy_token=proxy_token, provider_key=provider_key,
                          placeholders=placeholders)
         return _Ready(turn, resolved, plan, parent)
 
@@ -196,11 +197,11 @@ class TurnRunner:
 
         await platform.sessions.folders_hold(turn.org_id, turn.session_id, None)     # they are about to change
         began = time.monotonic()
-        result = await guarded(platform.driver, ready.plan, folders=session_folders(turn.session_id),
+        result = await guarded(platform.driver, ready.plan, folders=session_folders(turn.org_id, turn.session_id),
                                whose="the session's folders", disk_mb=environment.disk_mb,
                                timeout_s=environment.timeout_s, stop=stop, on_stdout=on_stdout, on_stderr=on_stderr,
                                note=record.add)
-        await platform.usage.add(turn.org_id, **asdict(result.measured))
+        await platform.usage.add(turn.org_id, by=turn.principal, key=turn.key_id, **asdict(result.measured))
         if not result.started:
             record.add(f"the sandbox could not be started: {result.error}")
         # The startup script failed when the sandbox says so and the harness, which would have followed, said nothing.
@@ -218,7 +219,7 @@ class TurnRunner:
         org_id = turn.org_id
         try:
             manifest = await platform.driver.save(
-                session_folders(turn.session_id), ready.parent, frozenset({f"mind/{contract.CACHE}"}),
+                session_folders(org_id, turn.session_id), ready.parent, frozenset({f"mind/{contract.CACHE}"}),
                 platform.snapshots.chunks(org_id))
             if manifest.size() > environment.disk_mb * _MIB:
                 record.add(f"not saved: the session's folders hold {manifest.size() // _MIB} MiB, and the "

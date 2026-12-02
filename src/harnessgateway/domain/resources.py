@@ -45,6 +45,11 @@ class Definition(BaseModel):
         """The names its secret values are kept under."""
         return ()
 
+    def goes(self, secret: str) -> tuple[str, ...]:
+        """Where a secret of its may be sent, written one way. It is part of the place the secret is sealed to:
+        a secret whose definition was changed to send it somewhere else does not open, and is asked for again."""
+        return ()
+
 
 def _hosts(values: tuple[str, ...]) -> tuple[str, ...]:
     return entries(values)
@@ -85,6 +90,9 @@ class Provider(Definition):
 
     def secret_names(self) -> tuple[str, ...]:
         return ("key",)
+
+    def goes(self, secret: str) -> tuple[str, ...]:
+        return tuple(sorted({f"{'https' if self.over_tls(api) else 'http'}://{self.host(api)}" for api in self.apis}))
 
 
 class Network(Definition):
@@ -149,6 +157,9 @@ class Environment(Definition):
 
     def secret_names(self) -> tuple[str, ...]:
         return tuple(self.secrets)
+
+    def goes(self, secret: str) -> tuple[str, ...]:
+        return tuple(sorted(f"https://{host}" for host in self.secrets[secret].hosts))
 
 
 class Harness(Definition):

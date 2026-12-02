@@ -42,12 +42,13 @@ class Settings:
 
     database_url: str
     secret_key: bytes | None                   # seals secrets at rest; None: an extension's sealer does
-    proxy_key: str                             # what the egress proxy proves itself with
+    proxy_key: str | None                      # what the egress proxy proves itself with: the runner's, and never
+                                               # the API's. A process that holds it opens a turn's secrets
     data: Path                                 # where the data volume is mounted: sandboxes' folders live on it
     blobs: str                                 # where bytes are kept: a path, or a URL an extension's store answers
     namespace: str                             # names everything this installation makes on its host
     driver: str                                # which driver runs sandboxes
-    runtime: str                               # the Docker driver's: auto | runsc | runc
+    runtime: str                               # the Docker driver's: runsc (gVisor), or runc when that is said
     sandbox_subnet: str                        # the Docker driver's: what its sandboxes' own networks are cut from
     port: int
     internal_port: int
@@ -66,9 +67,10 @@ class Settings:
                 key = b""
             if len(key) != 32:
                 raise SettingsError(NO_SEALING_KEY)
-        runtime = _text(env, "HG_RUNTIME", "auto")
-        if runtime not in ("auto", "runsc", "runc"):
-            raise SettingsError(f"HG_RUNTIME is auto, runsc or runc: {runtime!r}")
+        runtime = _text(env, "HG_RUNTIME", "runsc")
+        if runtime not in ("runsc", "runc"):
+            raise SettingsError(f"HG_RUNTIME is runsc (gVisor, which isolates a sandbox from the host's kernel) or "
+                                f"runc (which does not, and must be said): {runtime!r}")
         console = _text(env, "HG_CONSOLE", "on")
         if console not in ("on", "off"):
             raise SettingsError(f"HG_CONSOLE is on or off: {console!r}")
@@ -82,7 +84,7 @@ class Settings:
             raise SettingsError(f"HG_SANDBOX_SUBNET is an IPv4 network of at least 256 addresses, such as "
                                 f"198.18.0.0/16: {subnet!r}")
         return cls(
-            database_url=_text(env, "HG_DATABASE_URL"), secret_key=key, proxy_key=_text(env, "HG_PROXY_KEY"),
+            database_url=_text(env, "HG_DATABASE_URL"), secret_key=key, proxy_key=env.get("HG_PROXY_KEY") or None,
             data=data, blobs=_text(env, "HG_BLOBS", str(data / "blobs")), namespace=_text(env, "HG_NAMESPACE", "hg"),
             driver=_text(env, "HG_DRIVER", "docker"), runtime=runtime, sandbox_subnet=subnet,
             port=_number(env, "HG_PORT", 8000),
@@ -107,5 +109,5 @@ class ProxySettings:
         except ValueError as error:
             raise SettingsError(f"HG_PRIVATE_HOSTS: {error}") from None
         return cls(proxy_key=_text(env, "HG_PROXY_KEY"),
-                   internal_url=_text(env, "HG_INTERNAL_URL", "http://serve:8001").rstrip("/"),
+                   internal_url=_text(env, "HG_INTERNAL_URL", "http://runner:8001").rstrip("/"),
                    port=_number(env, "HG_PROXY_PORT", 8080), private_hosts=private_hosts)

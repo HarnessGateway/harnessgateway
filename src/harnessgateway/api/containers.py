@@ -10,7 +10,7 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
-from harnessgateway.api.http import SESSION_DELETE, SESSION_READ, Api, limit_of, listing, may, page_of, reaches
+from harnessgateway.api.http import Api, limit_of, listing, may, page_of, reaches
 from harnessgateway.domain.permission import everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.domain.snapshot import Entry
@@ -59,15 +59,15 @@ def routes(api: Api) -> list[Route]:
         """A file's id in a container: made from its path, so it is the same for as long as the path is there."""
         return f"cfile_{hashlib.sha256(path.encode()).hexdigest()[:32]}"
 
-    async def session(who: Principal, container: str, action: str = SESSION_READ) -> Session:
-        """The session whose work a container is, once it is the caller's to read, or to delete."""
+    async def session(who: Principal, container: str, action: str = "containers.read") -> Session:
+        """The session whose work a container is, once that work is the caller's to read, or to delete."""
         try:
             if not is_id(container, "container"):
                 raise NotFound(container)
             found = await sessions.get(who.org_id, session_of(container))
         except NotFound:
             raise NotFound(f"there is no container {container}") from None
-        await reaches(api.platform, who, found.id, action)
+        await reaches(api.platform, who, found.id, action, kind="containers", name=container)
         return found
 
     async def work(who: Principal, container: str) -> dict[str, Entry]:
@@ -93,7 +93,7 @@ def routes(api: Api) -> list[Route]:
     async def page(request: Request, who: Principal) -> Any:
         """The work of every session the caller may read, most recently active first."""
         limit, after = limit_of(request), request.query_params.get("after")
-        mine = None if await may(api.platform, who, everyones(SESSION_READ)) else who.subject
+        mine = None if await may(api.platform, who, everyones("containers.read")) else who.subject
         found = await sessions.page(who.org_id, owner=mine, after=session_of(after) if after else None, limit=limit + 1)
         return listing([held(each) for each in found[:limit]], has_more=len(found) > limit)
 
@@ -102,7 +102,7 @@ def routes(api: Api) -> list[Route]:
 
     async def delete(request: Request, who: Principal) -> Any:
         """A container goes with its session, and is all of it: its turns, its snapshots, and its folders."""
-        found = await session(who, request.path_params["id"], SESSION_DELETE)
+        found = await session(who, request.path_params["id"], "containers.delete")
         await api.platform.remove_session(who.org_id, found.id, by=who.subject)
         return {"id": container_of(found.id), "object": "container.deleted", "deleted": True}
 

@@ -18,6 +18,7 @@ from starlette.routing import BaseRoute
 
 from harnessgateway.domain.change import Change
 from harnessgateway.domain.egress import EgressPolicy
+from harnessgateway.domain.permission import On
 from harnessgateway.domain.principal import Principal
 from harnessgateway.domain.sealing import Sealer
 from harnessgateway.driver.base import Driver
@@ -65,10 +66,12 @@ class Extension:
         last being an API key."""
         return None
 
-    async def authorize(self, who: Principal, action: str) -> None:
-        """Called before a route runs, with what it does (`responses.write`, `providers.read`, …). Raise a
-        `Forbidden` to refuse it. The core allows whoever is authenticated to do everything their key is not
-        limited away from: a key's own scopes are checked before any extension is asked."""
+    async def authorize(self, who: Principal, action: str, on: On) -> None:
+        """Called with every check: what is done (`responses.write`, `providers.read`, …; with `:all` when it is
+        done to what someone else made) and what it is done to (`on`: the kind of thing, its name or its id, and
+        whose it is; a name that is empty asks about the kind as a whole). Raise a `Forbidden` to refuse it. The
+        core allows whoever is authenticated to do everything their key is not limited away from: a key's own
+        scopes are checked before any extension is asked."""
 
     async def before_turn(self, who: Principal, request: dict[str, Any]) -> None:
         """Called before a request becomes a turn. Raise a `Refused` to refuse it, with words for the caller."""
@@ -170,9 +173,9 @@ class Extensions:
                 return who
         return None
 
-    async def authorize(self, who: Principal, action: str) -> None:
+    async def authorize(self, who: Principal, action: str, on: On) -> None:
         for extension in self._all:
-            await extension.authorize(who, action)
+            await extension.authorize(who, action, on)
 
     async def before_turn(self, who: Principal, request: dict[str, Any]) -> None:
         for extension in self._all:

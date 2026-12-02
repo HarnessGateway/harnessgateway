@@ -8,7 +8,7 @@ from harnessgateway.driver.base import Measured
 from harnessgateway.driver.docker import Lines, command, own_subnets
 from harnessgateway.driver.meter import with_sample
 
-HOW = {"name": "hg-sess_1", "volume": "hg-data", "network": "hg-sandbox"}
+HOW = {"name": "hg-sess_1", "volume": "hg-data", "network": "hg-net-sess_1"}       # a network of its own
 
 
 def resolved(**environment):
@@ -33,12 +33,12 @@ def test_a_turns_plan_gives_the_sandbox_its_folders_its_variables_and_placeholde
     served, _, held = bind_secrets(local, provider_key="sk-real", environment_secrets={"DB": "db-secret"}, new_placeholder=lambda: "hgs_k")
     assert [(secret.hosts, secret.tls, secret.placeholder) for secret in served[:2]] == [       # one key, bound once for
         (("api.example.com",), True, held), (("model.internal:11434",), False, held)]           # each way it is spoken
-    plan = turn_plan(session_id="sess_1", turn_id="resp_1", install_id="inst_1", image_id="sha256:abc", resolved=found,
+    plan = turn_plan(org_id="org_a", session_id="sess_1", turn_id="resp_1", install_id="inst_1", image_id="sha256:abc", resolved=found,
                      proxy_token="tok", provider_key=key, placeholders=placeholders)
     assert (plan.name, plan.command, plan.args, plan.workdir, plan.networked) == ("sess_1", "/harness/run", (), "/work", True)
     assert [(mount.folder, mount.path, mount.read_only) for mount in plan.mounts] == [
-        ("sessions/sess_1/mind", "/mind", False), ("sessions/sess_1/work", "/work", False), ("turns/resp_1", "/turn", True),
-        ("installs/inst_1", "/harness", True), ("given", "/etc/hg", True)]
+        ("orgs/org_a/sessions/sess_1/mind", "/mind", False), ("orgs/org_a/sessions/sess_1/work", "/work", False),      # each under its
+        ("orgs/org_a/turns/resp_1", "/turn", True), ("orgs/org_a/installs/inst_1", "/harness", True), ("given", "/etc/hg", True)]   # organization
     env = plan.env
     assert (env["HOME"], env["HG_MODEL"], env["HG_PROVIDER"], env["HG_HARNESS_NAME"]) == ("/mind", "claude-x", "claude", "agent")
     # A harness is told where its provider is, for each API the provider speaks, and picks the one its CLI speaks.
@@ -48,13 +48,13 @@ def test_a_turns_plan_gives_the_sandbox_its_folders_its_variables_and_placeholde
     assert env["HTTPS_PROXY"] == "http://resp_1:tok@egress:8080" and env["SSL_CERT_FILE"] == "/etc/hg/ca.pem"
     assert "HG_CONTRACT" not in env                # the contract is the builder's own: no sandbox is given it
     assert not {"sk-real", "db-secret"} & set(env.values()) and plan.stop_grace_s == 15
-    scripted = turn_plan(session_id="s", turn_id="t", install_id="i", image_id="x", resolved=resolved(scripts={"startup": "true"}),
+    scripted = turn_plan(org_id="o", session_id="s", turn_id="t", install_id="i", image_id="x", resolved=resolved(scripts={"startup": "true"}),
                          proxy_token="tok", provider_key="", placeholders={})
     assert scripted.command == "/bin/sh" and scripted.args[0] == "-c" and scripted.args[1].endswith("exec /harness/run")
-    install = install_plan(install_id="inst_1", image_id="x", environment=found.environment, proxy_token="tok")
+    install = install_plan(org_id="org_a", install_id="inst_1", image_id="x", environment=found.environment, proxy_token="tok")
     assert (install.command, install.workdir, install.tmp_mb) == ("/harness/install", "/harness", None) and "TEAM" not in install.env
     assert [(mount.folder, mount.path, mount.read_only) for mount in install.mounts] == [      # its /tmp is a folder too: on disk,
-        ("installs/inst_1", "/harness", False), ("installs/inst_1.tmp", "/tmp", False), ("given", "/etc/hg", True)]      # and measured
+        ("orgs/org_a/installs/inst_1", "/harness", False), ("orgs/org_a/installs/inst_1.tmp", "/tmp", False), ("given", "/etc/hg", True)]
 
 
 def test_an_environment_decides_what_a_turn_may_reach_and_a_package_decides_nothing():
@@ -70,15 +70,15 @@ def test_an_environment_decides_what_a_turn_may_reach_and_a_package_decides_noth
 
 
 def test_every_sandbox_is_hardened_the_same_way():
-    plan = turn_plan(session_id="sess_1", turn_id="resp_1", install_id="inst_1", image_id="sha256:abc", resolved=resolved(),
+    plan = turn_plan(org_id="org_a", session_id="sess_1", turn_id="resp_1", install_id="inst_1", image_id="sha256:abc", resolved=resolved(),
                      proxy_token="tok", provider_key="", placeholders={})
     argv = command(plan, **HOW, runtime="runsc", proxy_address="172.20.0.2")
     text = " ".join(argv)
     for flag in ("--name hg-sess_1", "--init --env TINI_KILL_PROCESS_GROUP=1", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges",
                  "--user 10000:10000", "--cpus 2", "--memory 4096m", "--memory-swap 4096m", "--pids-limit 512",
-                 "--network hg-sandbox", "--tmpfs /tmp:rw,exec,size=1024m", "--env HOME=/mind", "--workdir /work",
-                 "--mount type=volume,source=hg-data,target=/work,volume-subpath=folders/sessions/sess_1/work,volume-nocopy ",
-                 "--mount type=volume,source=hg-data,target=/turn,volume-subpath=folders/turns/resp_1,volume-nocopy,readonly",
+                 "--network hg-net-sess_1", "--tmpfs /tmp:rw,exec,size=1024m", "--env HOME=/mind", "--workdir /work",
+                 "--mount type=volume,source=hg-data,target=/work,volume-subpath=folders/orgs/org_a/sessions/sess_1/work,volume-nocopy ",
+                 "--mount type=volume,source=hg-data,target=/turn,volume-subpath=folders/orgs/org_a/turns/resp_1,volume-nocopy,readonly",
                  "--runtime runsc", "--add-host egress:172.20.0.2"):
         assert flag in text, flag
     assert argv[-3:] == ["--entrypoint", "/harness/run", "sha256:abc"] and "--privileged" not in text

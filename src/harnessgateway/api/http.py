@@ -1,4 +1,4 @@
-"""What every route shares: who is calling and whether they may, whose a thing is, reading a body no further than a
+"""What every route shares: who is calling and whether they may do this to that, reading a body no further than a
 limit, pages of a list, and how a refusal reaches the caller (the OpenAI error envelope)."""
 
 import json
@@ -14,7 +14,7 @@ from starlette.routing import Route
 
 from harnessgateway.domain import permission
 from harnessgateway.domain.events import storable
-from harnessgateway.domain.permission import ANYONE, allows, everyones
+from harnessgateway.domain.permission import ANYONE, On, allows, everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.errors import Forbidden, Invalid, NotFound, Refused, TooLarge, Unauthorized
 from harnessgateway.ids import is_id
@@ -25,10 +25,14 @@ log = logging.getLogger(__name__)
 BODY_MAX = 32 * 1024 * 1024
 SUBJECT = "hg-subject"                         # the header an answer names its caller in
 SESSION_READ, SESSION_WRITE, SESSION_DELETE = "sessions.read", "sessions.write", "sessions.delete"
+DEFINITION_READ = "definitions.read"           # opening what a provider or an environment is, beyond that it is there
+# What a caller makes is theirs: a session with its responses and its files, an uploaded file, a key. Doing any of
+# these to one that someone else made is the same action on everyone's.
+OWNED = (SESSION_READ, SESSION_WRITE, SESSION_DELETE, "responses.read", "responses.write", "responses.delete",
+         "containers.read", "containers.delete", "files.read", "files.delete", "keys.read", "keys.delete")
 # What is asked beside the action a route names: changing a session (continuing one is a response, so no route
-# names it), and reaching a session, a key, or an uploaded file that is someone else's.
-BESIDE = (ANYONE, SESSION_WRITE, *(everyones(action) for action in (
-    SESSION_READ, SESSION_WRITE, SESSION_DELETE, "keys.read", "keys.delete", "files.read", "files.delete")))
+# names it), opening a definition, and each action on what is someone else's.
+BESIDE = (ANYONE, SESSION_WRITE, DEFINITION_READ, *(everyones(action) for action in OWNED))
 KEY_FIELDS = ("name", "expires_at", "scopes")                         # what a key is made from
 Handler = Callable[[Request, Principal], Awaitable[Any]]
 _calling: ContextVar[Principal | None] = ContextVar("calling", default=None)
@@ -92,7 +96,7 @@ class Api:
             who = await self.who(request)
             held = _calling.set(who)                   # for as long as the request is answered, and no longer
             try:
-                await permit(self.platform, who, action)
+                await permit(self.platform, who, action)       # of its kind as a whole: the route says of which one
                 answer = await handler(request, who)
             finally:
                 _calling.reset(held)
@@ -109,18 +113,28 @@ class Api:
         return self.route(path, method, ANYONE, refuse)
 
 
-async def permit(platform: Platform, who: Principal, action: str) -> None:
-    """Refuse unless the caller may do `action`: the key they came with is not limited away from it, and no
-    extension refuses. It is the one place that is decided. Asking what one may do is never limited."""
+def _kind(action: str) -> On:
+    """The kind an action is about, as a whole: what a check that names no one thing is made on."""
+    return On(action.partition(".")[0])
+
+
+async def permit(platform: Platform, who: Principal, action: str, on: On | None = None) -> None:
+    """Refuse unless the caller may do `action` to `on`: the one place that is decided, and every check comes here.
+    What someone else made is reached as everyone's (the action with `:all`). The key the caller came with must not
+    be limited away from it, and no extension may refuse: each is told the action and exactly what it is done to.
+    Without `on`, the kind as a whole is asked about. Asking what one may do is never limited."""
+    on = on or _kind(action)
+    if on.owner is not None and on.owner != who.subject:
+        action = everyones(action)
     if action != ANYONE and who.scopes and not allows(who.scopes, action):
         raise Forbidden(f"this API key is limited to {', '.join(who.scopes)}, which does not allow {action}")
-    await platform.extensions.authorize(who, action)
+    await platform.extensions.authorize(who, action, on)
 
 
-async def may(platform: Platform, who: Principal, action: str) -> bool:
-    """Whether the caller may do `action`."""
+async def may(platform: Platform, who: Principal, action: str, on: On | None = None) -> bool:
+    """Whether the caller may do `action` to `on`."""
     try:
-        await permit(platform, who, action)
+        await permit(platform, who, action, on)
     except Forbidden:
         return False
     return True
@@ -143,22 +157,16 @@ async def make_key(api: Api, who: Principal, sent: dict[str, Any], *, subject: s
     return {**key.shown(), "key": text}
 
 
-async def theirs(platform: Platform, who: Principal, owner: str, action: str) -> None:
-    """What someone made is theirs: a session they started, a key that acts as them, a file they uploaded. Its owner
-    does `action` to it. Anyone else who does is reaching everyone's, and is asked about as that (`sessions.read:all`).
-    The core alone allows it, and has nobody else."""
-    if owner != who.subject:
-        await permit(platform, who, everyones(action))
-
-
-async def reaches(platform: Platform, who: Principal, session_id: str, action: str = SESSION_READ) -> None:
-    """Refuse unless the caller may reach this session, to read it, change it, or delete it: it is theirs, or
-    everyone's are theirs to reach."""
-    await theirs(platform, who, await platform.sessions.owner(who.org_id, session_id), action)
+async def reaches(platform: Platform, who: Principal, session_id: str, action: str = SESSION_READ, *,
+                  kind: str = "sessions", name: str = "") -> None:
+    """Refuse unless the caller may do `action` to this session, or to something of it (`kind` and `name`: one of
+    its responses, its files): it is theirs, or they may do it to everyone's."""
+    owner = await platform.sessions.owner(who.org_id, session_id)
+    await permit(platform, who, action, On(kind, name or session_id, owner))
 
 
 async def session_named(platform: Platform, who: Principal, session_id: object, action: str = SESSION_READ) -> str:
-    """The id of the session a caller named, once it is one they may reach; or that there is none."""
+    """The id of the session a caller named, once it is one they may do `action` to; or that there is none."""
     if not is_id(session_id, "session"):
         raise NotFound(f"there is no session {session_id}")
     await reaches(platform, who, str(session_id), action)

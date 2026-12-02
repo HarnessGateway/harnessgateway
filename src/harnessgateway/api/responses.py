@@ -10,7 +10,6 @@ from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
 from harnessgateway.api.http import (
-    SESSION_READ,
     SESSION_WRITE,
     Api,
     listing,
@@ -18,9 +17,9 @@ from harnessgateway.api.http import (
     permit,
     reaches,
     read_body,
-    theirs,
 )
 from harnessgateway.domain.line import NONE, Line
+from harnessgateway.domain.permission import On
 from harnessgateway.domain.principal import Principal
 from harnessgateway.domain.request import file_ids, input_items, validate, without_credentials
 from harnessgateway.errors import Conflict, Invalid, NotFound
@@ -34,12 +33,15 @@ _STREAMED = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}      # a st
 
 async def accept(platform: Platform, who: Principal, body: dict[str, Any]) -> Turn:
     """Queue the turn a valid request asks for; or refuse, naming what is wrong. Its line names an environment, a
-    harness, and a provider the caller may read: running a turn is using them. A request continues from a turn
-    that has ended and left a saved state, whose files fit the environment it now names, in a session the caller
-    may change; and the uploaded files it names are ones the caller may read."""
+    harness, and a provider, each of which the caller may read: running a turn is using them, and each is asked
+    about by its own name. A request continues from a turn that has ended and left a saved state, whose files fit
+    the environment it now names, in a session the caller may change, on any line they may use; and the uploaded
+    files it names are ones the caller may read."""
     org_id, line = who.org_id, Line.parse(body.get("model"))
-    for kind in ("environments", "harnesses", *(["providers"] if line.provider != NONE else [])):
-        await permit(platform, who, f"{kind}.read")            # asked before a name is said to be there, or not
+    named = {"environments": line.environment, "harnesses": line.harness,
+             **({"providers": line.provider} if line.provider != NONE else {})}
+    for kind, name in named.items():               # asked before a name is said to be there, or not
+        await permit(platform, who, f"{kind}.read", On(kind, name))
     resolved = await platform.resources.resolve(org_id, line)
     parent, previous = None, body.get("previous_response_id")
     if previous is not None:
@@ -64,7 +66,7 @@ async def accept(platform: Platform, who: Principal, body: dict[str, Any]) -> Tu
             file = await platform.files.get(org_id, file_id)
         except NotFound:
             raise Invalid(f"input names a file that does not exist: {file_id}", param="input") from None
-        await theirs(platform, who, file.owner, "files.read")
+        await permit(platform, who, "files.read", On("files", file.id, file.owner))
     body, credentials = without_credentials(body, new_placeholder)
     await platform.extensions.before_turn(who, body)
     return await platform.turns.create(who, resolved=resolved, request=body, parent=parent, credentials=credentials)
@@ -105,30 +107,31 @@ def routes(api: Api) -> list[Route]:
             if forget:
                 await platform.forget(who.org_id, turn.id)
 
-    async def reached(request: Request, who: Principal, action: str = SESSION_READ) -> Turn:
-        """The response a request names, once its session is shown to be the caller's to read, or to change."""
+    async def reached(request: Request, who: Principal, action: str) -> Turn:
+        """The response a request names, once it is shown to be the caller's to do this to: a response is its
+        session's owner's."""
         turn = await turns.get(who.org_id, turn_id(request))
-        await reaches(platform, who, turn.session_id, action)
+        await reaches(platform, who, turn.session_id, action, kind="responses", name=turn.id)
         return turn
 
     async def retrieve(request: Request, who: Principal) -> Any:
-        turn = await reached(request, who)
+        turn = await reached(request, who, "responses.read")
         if request.query_params.get("stream") == "true":
             after = request.query_params.get("starting_after", "-1")
             return stream(who.org_id, turn.id, after=int(after) if after.lstrip("-").isdigit() else -1)
         return turn.response()
 
     async def cancel(request: Request, who: Principal) -> Any:
-        turn = await reached(request, who, SESSION_WRITE)
+        turn = await reached(request, who, "responses.write")
         return (await turns.cancel(who.org_id, turn.id, by=who.subject)).response()
 
     async def delete(request: Request, who: Principal) -> Any:
-        turn = await reached(request, who, SESSION_WRITE)
+        turn = await reached(request, who, "responses.delete")
         await turns.delete(who.org_id, turn.id, by=who.subject)
         return {"id": request.path_params["id"], "object": "response", "deleted": True}
 
     async def inputs(request: Request, who: Principal) -> Any:
-        turn = await reached(request, who)
+        turn = await reached(request, who, "responses.read")
         return listing(input_items(turn.id, turn.request or {}))
 
     return [

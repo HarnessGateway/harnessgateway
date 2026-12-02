@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from harnessgateway.api.app import public_app
+from harnessgateway.domain.sealing import for_the_runner
 from harnessgateway.platform import Platform
 from harnessgateway.runner.housekeeping import housekeep
 from harnessgateway.runner.runner import Runner
@@ -33,7 +34,8 @@ async def test_an_edition_replaces_parts_is_asked_and_told_and_adds_its_own_with
     assert isinstance(edition, Edition) and isinstance(platform.driver, FakeDriver)      # its driver runs the sandboxes
     assert edition.platform is platform                                                  # it was handed the platform
     assert await platform.db.all(None, "SELECT owner, name FROM migrations ORDER BY owner, name") == [
-        {"owner": "core", "name": "0001_core.sql"}, {"owner": "sample", "name": "0001_edition.sql"}]
+        {"owner": "core", "name": "0001_core.sql"}, {"owner": "core", "name": "0002_secure.sql"},
+        {"owner": "sample", "name": "0001_edition.sql"}]
     running = asyncio.create_task(Runner(platform, heartbeat_s=0.2).run())
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app(platform)), base_url="http://hg",
@@ -46,7 +48,10 @@ async def test_an_edition_replaces_parts_is_asked_and_told_and_adds_its_own_with
             assert (await http.put("/v1/providers/p", headers=admin, json={
                 "apis": {"anthropic": "https://api.example.com"}, "key": "sk-real"})).status_code == 200
             sealed = (await platform.resources.get(ORG, "providers", "p")).sealed["key"]
-            assert sealed == f"sample:{ORG}/providers/p/key:sk-real"                     # its sealer sealed it, with no HG_SECRET_KEY
+            assert for_the_runner(sealed) and "sk-real" not in sealed                    # a turn's secret is sealed for the runner,
+            assert (await platform.once.said("turn-private")).startswith("sample:platform/turn-private:")       # whose key the
+            assert "sk-real" in (await platform.resources.secrets(ORG, "providers", "p")).values()      # edition's sealer keeps,
+                                                                                                         # with no HG_SECRET_KEY
             refused = await http.put("/v1/environments/default", headers=reader, json={"image": "node:22"})
             assert refused.status_code == 403 and "may read" in refused.json()["error"]["message"]    # its say on who may
             assert (await http.delete("/v1/providers/p", headers=reader)).status_code == 403           # deleting is not reading either
@@ -88,8 +93,8 @@ async def test_a_second_extension_adds_its_own_beside_the_firsts_and_one_that_fa
     first, second = platform.extensions._all
     assert isinstance(first, Edition) and isinstance(second, Second) and second.started_after == ["sample", "second"]
     assert await platform.db.all(None, "SELECT owner, name FROM migrations ORDER BY owner, name") == [   # two files of one name
-        {"owner": "core", "name": "0001_core.sql"}, {"owner": "sample", "name": "0001_edition.sql"},
-        {"owner": "second", "name": "0001_edition.sql"}]
+        {"owner": "core", "name": "0001_core.sql"}, {"owner": "core", "name": "0002_secure.sql"},
+        {"owner": "sample", "name": "0001_edition.sql"}, {"owner": "second", "name": "0001_edition.sql"}]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app(platform)), base_url="http://hg", timeout=30) as http:
         admin = {"X-Sample-User": f"{ORG}/admin"}
         assert [each["name"] for each in (await http.get("/v1/platform", headers=admin)).json()["extensions"]] == ["sample", "second"]

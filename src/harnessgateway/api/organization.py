@@ -8,11 +8,12 @@ from starlette.requests import Request
 from starlette.routing import Route
 
 from harnessgateway import __version__
-from harnessgateway.api.http import Api, listing, make_key, may, parse_object, read_body, theirs
+from harnessgateway.api.http import Api, listing, make_key, may, parse_object, permit, read_body
 from harnessgateway.domain import contract, schema
-from harnessgateway.domain.permission import ANYONE, everyones
+from harnessgateway.domain.permission import ANYONE, On, everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.errors import Invalid
+from harnessgateway.store.once import RUNTIME
 
 
 def routes(api: Api) -> list[Route]:
@@ -43,7 +44,7 @@ def routes(api: Api) -> list[Route]:
 
     async def key_revoke(request: Request, who: Principal) -> Any:
         key = await keys.get(who.org_id, request.path_params["id"])
-        await theirs(platform, who, key.subject, "keys.delete")
+        await permit(platform, who, "keys.delete", On("keys", key.id, key.subject))
         await keys.revoke(who.org_id, key.id, by=who.subject)
         return {"id": key.id, "object": "key", "revoked": True}
 
@@ -54,9 +55,11 @@ def routes(api: Api) -> list[Route]:
                 "allows": [action for action in sorted(api.actions) if await may(platform, who, action)]}
 
     async def about(request: Request, who: Principal) -> Any:
+        """What this installation is. What runs its sandboxes, and what separates them from the host, is what its
+        runner said of itself when it started: this process runs none."""
+        runs = await platform.once.said(RUNTIME) or {"driver": platform.settings.driver, "isolation": "unknown"}
         return {"object": "platform", "version": __version__, "contract": contract.VERSION, "sdk": schema.SDK,
-                "driver": platform.driver.name, "isolation": await platform.driver.isolation(),
-                "extensions": platform.extensions.described()}
+                **runs, "extensions": platform.extensions.described()}
 
     return [
         api.route("/v1/usage", "GET", "usage.read", usage),

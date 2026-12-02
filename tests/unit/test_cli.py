@@ -20,8 +20,18 @@ def test_the_compose_file_names_the_image_it_came_from_and_builds_nothing(capsys
     assert printed == cli.compose({"HG_IMAGE": IMAGE}) and printed.count(f"${{HG_IMAGE:-{IMAGE}}}") == 1
     assert "harnessgateway:dev" not in printed and not re.search(r"^\s*build:", printed, re.M)
     assert "HG_EXTENSIONS" not in printed                          # the image says which extensions it carries
-    serve, proxy = printed[printed.index("  serve:"):printed.index("  proxy:")], printed[printed.index("  proxy:"):printed.index("\nnetworks:")]
-    assert "env_file: .env" in serve and "/readyz" in serve       # everything in .env reaches it, and it says when it can work
+    runner, api, proxy = (printed[printed.index(f"  {first}:"):printed.index(then)]
+                          for first, then in (("runner", "  api:"), ("api", "  proxy:"), ("proxy", "\nnetworks:")))
+    for process in (runner, api):                                  # everything in .env reaches each, and each says when it can work
+        assert "env_file: .env" in process and "/readyz" in process
+    # Each part is given what its work needs. Only the runner starts a sandbox, or holds a folder one is given.
+    assert "/var/run/docker.sock" in runner and "- data:/data" in runner and "mem_limit" in runner
+    assert "docker.sock" not in api and "docker.sock" not in proxy and "- data:/data" not in api
+    assert 'HG_PROXY_KEY: ""' in api and "subpath: blobs" in api   # the key a turn's secrets open with is never the API's
+    for confined in (api, proxy):                                  # what callers and sandboxes reach has no privilege to use
+        assert "*confined" in confined and "mem_limit" in confined
+    assert "read_only: true" in printed and "cap_drop: [ALL]" in printed and "no-new-privileges" in printed
+    assert "condition: service_healthy" in api and api.index("runner:") < api.index("service_healthy")
     assert "env_file" not in proxy and "HG_SECRET_KEY" not in proxy and "HG_DATABASE_URL" not in proxy and "DB_PASSWORD" not in proxy
     assert sorted(re.findall(r"^      (HG_\w+):", proxy, re.M)) == ["HG_LOG_LEVEL", "HG_PRIVATE_HOSTS", "HG_PROXY_KEY"]
 

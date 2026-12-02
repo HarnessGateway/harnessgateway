@@ -10,9 +10,11 @@ import httpx
 import openai
 import pytest
 
+from harnessgateway.api import views
 from harnessgateway.api.app import public_app
 from harnessgateway.domain.package import read_archive
 from harnessgateway.platform import Platform
+from harnessgateway.runner.housekeeping import housekeep
 from harnessgateway.runner.runner import Runner
 from harnessgateway.testing import extensions_under_test, package
 from tests.integration.conftest import BY, LINE, ORG
@@ -197,7 +199,8 @@ async def test_sessions_are_their_requests_and_responses_and_usage_is_the_organi
 
 async def test_a_link_opens_a_sessions_files_to_a_browser_sandboxed_and_for_a_time(http: httpx.AsyncClient, platform: Platform, monkeypatch: pytest.MonkeyPatch):
     await setup(http)
-    platform.driver.writes = {"site/index.html": b"<h1>made</h1>", "data.bin": 9 * 1024 * 1024, "empty.txt": b""}
+    monkeypatch.setattr(views, "_BELIEVED_S", 0)               # here a link is asked about each time: nothing is believed
+    platform.driver.writes = {"site/index.html": b"<h1>made</h1>", "data.bin": 9 * 1024 * 1024, "empty.txt": b"", "日本.txt": b"x"}
     done = (await http.post("/v1/responses", json={"model": LINE, "input": "build"})).json()
     session, nobody = done["metadata"]["hg_session"], {"Authorization": ""}
     assert (await http.post(f"/v1/sessions/{session}/view", headers=nobody)).status_code == 401           # a link is asked for with a key
@@ -214,8 +217,20 @@ async def test_a_link_opens_a_sessions_files_to_a_browser_sandboxed_and_for_a_ti
     assert (await http.get(link["url"] + "data.bin", headers={**nobody, "Range": "bytes=99999999-"})).status_code == 416
     empty = await http.get(link["url"] + "empty.txt", headers=nobody)
     assert empty.status_code == 200 and empty.content == b""
-    changed = link["url"][:-2] + ("1" if link["url"][-2] == "0" else "0") + "/"                    # its signature's last digit, and no other
+    changed = link["url"][:-2] + ("1" if link["url"][-2] == "0" else "0") + "/"                    # its token's last character, and no other
     for wrong in (link["url"] + "nope.txt", link["url"] + "../mind/x", "/view/not-a-token/site/index.html", changed + "site/index.html"):
         assert (await http.get(wrong, headers=nobody)).status_code == 404, wrong
-    monkeypatch.setattr(time, "time", lambda: link["expires_at"] + 1)                                     # past its time
+    assert "attachment; filename*=UTF-8''" in (await http.get(link["url"] + "site/index.html?download", headers=nobody)).headers["content-disposition"]
+    assert link["url"].split("/")[2] not in str(await platform.db.all(None, "SELECT * FROM views"))       # only its hash is kept
+    # A link ends with the key it was made with: a key that is revoked opens nothing it ever opened.
+    made = (await http.post("/v1/keys", json={"name": "an application's"})).json()
+    theirs = {"Authorization": f"Bearer {made['key']}"}
+    held = (await http.post(f"/v1/sessions/{session}/view", headers=theirs)).json()["url"]
+    assert (await http.get(held + "site/index.html", headers=nobody)).status_code == 200
+    assert (await http.delete(f"/v1/keys/{made['id']}")).status_code == 200
+    assert (await http.get(held + "site/index.html", headers=nobody)).status_code == 404
+    assert (await http.get(link["url"] + "site/index.html", headers=nobody)).status_code == 200           # another key's is as it was
+    await platform.db.run(None, "UPDATE views SET expires_at = now() - interval '1 second'")              # past its time
     assert (await http.get(link["url"] + "site/index.html", headers=nobody)).status_code == 404
+    await housekeep(platform, elapsed_s=0)
+    assert await platform.db.all(None, "SELECT 1 FROM views") == []                                       # and then forgotten

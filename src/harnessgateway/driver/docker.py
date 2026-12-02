@@ -109,7 +109,7 @@ async def _pump(stream: asyncio.StreamReader, on_line: OnLine) -> None:
 class DockerDriver:
     name = "docker"
 
-    def __init__(self, *, namespace: str, data: Path, runtime: str = "auto", subnet: str = "198.18.0.0/16") -> None:
+    def __init__(self, *, namespace: str, data: Path, runtime: str = "runsc", subnet: str = "198.18.0.0/16") -> None:
         self._namespace = namespace                # names every container and network it makes
         self._volume = f"{namespace}-data"         # the data volume, as Docker knows it
         self._network = f"{namespace}-sandbox"     # where the egress proxy is found: no sandbox is ever on it
@@ -133,13 +133,17 @@ class DockerDriver:
         return output
 
     async def _isolating_runtime(self) -> str | None:
-        """The runtime to name on a sandbox's command line: gVisor when the daemon has it; None for its default."""
+        """The runtime to name on a sandbox's command line: gVisor, which the daemon must have; None for the
+        daemon's default, when the installation says its sandboxes share the host's kernel. Which it is is never
+        guessed: a host without gVisor runs no sandbox until someone says that is meant."""
         if not self._runtime_known:
-            if self._runtime_setting != "runc":
-                if "runsc" in json.loads(await self._checked("info", "--format", "{{json .Runtimes}}")):
-                    self._runtime = "runsc"
-                elif self._runtime_setting == "runsc":
-                    raise DriverError("HG_RUNTIME is runsc, but this Docker daemon has no runsc runtime (gVisor)")
+            if self._runtime_setting == "runsc":
+                if "runsc" not in json.loads(await self._checked("info", "--format", "{{json .Runtimes}}")):
+                    raise DriverError(
+                        "this Docker daemon has no runsc runtime (gVisor), which is what isolates a sandbox from this "
+                        "host's kernel. Install it (https://gvisor.dev/docs/user_guide/install/), or set "
+                        "HG_RUNTIME=runc to run sandboxes on this host's kernel: for development and trusted code only")
+                self._runtime = "runsc"
             self._runtime_known = True
         return self._runtime
 

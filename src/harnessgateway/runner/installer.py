@@ -23,18 +23,19 @@ class Installer:
     def __init__(self, platform: Platform) -> None:
         self._platform = platform
 
-    async def ensure(self, org_id: str, resolved: Resolved, image_id: str) -> str:
+    async def ensure(self, org_id: str, resolved: Resolved, image_id: str, *, by: str, key: str | None) -> str:
         """The id of the ready install of this harness's package for this image, installing it first if need be.
-        A failed install is recorded, and tried again when next asked for."""
+        A failed install is recorded, and tried again when next asked for. `by` and `key` are whose turn asked
+        first: what the install uses is theirs."""
         platform, failure = self._platform, ""
         async with platform.resources.installing(org_id, resolved.harness.digest, image_id) as install:
             if install.ready:
                 return install.id
             try:                                   # what goes wrong is recorded here, and raised once it is kept
-                log = await self._attempt(org_id, install.id, resolved, image_id)
+                log = await self._attempt(org_id, install.id, resolved, image_id, by, key)
             except (InstallFailed, DriverError, Refused) as error:
                 failure = str(error)
-                await platform.driver.remove(install_folder(install.id))
+                await platform.driver.remove(install_folder(org_id, install.id))
             finally:
                 await platform.grants.end(install.id)
             await install.end(ready=not failure, log=failure or log)
@@ -42,16 +43,18 @@ class Installer:
             raise InstallFailed(failure)
         return install.id
 
-    async def _attempt(self, org_id: str, install_id: str, resolved: Resolved, image_id: str) -> str:
+    async def _attempt(self, org_id: str, install_id: str, resolved: Resolved, image_id: str, by: str,
+                       key: str | None) -> str:
         platform, environment = self._platform, resolved.environment
         package = read_archive(await platform.resources.package(org_id, resolved.harness.digest))
-        await platform.driver.fill(install_folder(install_id), {file.path: file.content for file in package.files},
+        folders = {"harness": install_folder(org_id, install_id), "tmp": install_scratch(org_id, install_id)}
+        await platform.driver.fill(folders["harness"], {file.path: file.content for file in package.files},
                                    executable=[file.path for file in package.files if file.executable])
         token = new_token()
         may_reach = await platform.extensions.egress(org_id, install_policy(environment))
         await platform.grants.put(Policy(org_id, install_id, resolved.line.environment, may_reach), token)
-        plan = install_plan(install_id=install_id, image_id=image_id, environment=environment, proxy_token=token)
-        folders = {"harness": install_folder(install_id), "tmp": install_scratch(install_id)}
+        plan = install_plan(org_id=org_id, install_id=install_id, image_id=image_id, environment=environment,
+                            proxy_token=token)
         await platform.driver.fill(folders["tmp"], {})
         record, stop = Record(), Stop()
 
@@ -65,7 +68,7 @@ class Installer:
         finally:
             await platform.driver.remove(folders["tmp"])
         log = record.text()
-        await platform.usage.add(org_id, **asdict(result.measured))
+        await platform.usage.add(org_id, by=by, key=key, **asdict(result.measured))
         if stop.reason == "timed_out":
             raise InstallFailed(f"{log}\ninstall did not finish in {INSTALL_TIMEOUT_S} seconds".strip())
         if stop.reason == "out_of_disk":

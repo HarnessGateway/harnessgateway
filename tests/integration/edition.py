@@ -21,6 +21,7 @@ from harnessgateway.edition import (
     Extension,
     Forbidden,
     Invalid,
+    On,
     Platform,
     Principal,
     Sealer,
@@ -97,11 +98,16 @@ class Edition(Extension):
         org_id, _, user = request.headers.get("x-sample-user", "").partition("/")      # single sign-on, in miniature
         return Principal(org_id, user) if user else None
 
-    async def authorize(self, who: Principal, action: str) -> None:
-        if who.subject == "reader" and (not action.endswith(".read") or action == "packages.read"):
+    async def authorize(self, who: Principal, action: str, on: On) -> None:
+        if who.subject == "reader" and (not action.endswith(".read") or action in ("packages.read", "definitions.read")):
             raise Forbidden(f"{who.subject} may read what there is, and {action} is not that")
         if who.subject.startswith("member") and action.endswith(":all"):     # roles, in miniature: their own, not everyone's
             raise Forbidden(f"{who.subject} reaches what is their own, and {action} is everyone's")
+        # A grouping, in miniature: someone of a team uses what the organization has that is named for the team. The
+        # core knows nothing of teams: it says what is asked about, by name, and an edition decides.
+        team = who.subject.partition("-of-")[2]
+        if team and on.kind in ("providers", "environments", "harnesses") and on.name and not on.name.startswith(team):
+            raise Forbidden(f"{on.kind}/{on.name} is not the {team} team's")
 
     async def before_turn(self, who: Principal, request: dict[str, Any]) -> None:
         if who.subject == "over-quota":

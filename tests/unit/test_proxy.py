@@ -8,7 +8,7 @@ import ssl
 import pytest
 
 from harnessgateway.domain.egress import BoundSecret
-from harnessgateway.domain.sealing import KeySealer
+from harnessgateway.domain.sealing import KeySealer, TurnSealer, for_the_runner, key_from
 from harnessgateway.proxy.authority import Authority, new_authority, trust_bundle
 from harnessgateway.proxy.http import Head, put_secrets, read_head, refusal
 from harnessgateway.settings import ProxySettings, Settings, SettingsError
@@ -75,12 +75,31 @@ def test_a_sealed_value_opens_only_where_it_belongs_and_settings_are_checked_whe
                     lambda: KeySealer(bytes(32)).open(sealed, "org", "providers", "p", "key")):
         with pytest.raises(ValueError, match="does not open"):
             attempt()
+    # A turn's secrets are sealed for the runner: whoever holds the public key seals, and only the runner opens.
+    public, private = TurnSealer.new()
+    api, runner = TurnSealer(public), TurnSealer(public, private, before=sealer)
+    kept = api.seal("sk-real", "org", "providers", "p", "key", "api.example.com")
+    assert for_the_runner(kept) and "sk-real" not in kept and kept != api.seal("sk-real", "org", "providers", "p", "key", "api.example.com")
+    assert runner.open(kept, "org", "providers", "p", "key", "api.example.com") == "sk-real" and runner.opens and not api.opens
+    with pytest.raises(ValueError, match="opened by the runner alone"):
+        api.open(kept, "org", "providers", "p", "key", "api.example.com")       # the process that sealed it cannot open it
+    for attempt in (lambda: runner.open(kept, "org", "providers", "p", "key", "elsewhere.example.com"),       # moved: where it goes is part
+                    lambda: runner.open(kept[:-4] + "AAAA", "org", "providers", "p", "key", "api.example.com"),      # of where it belongs
+                    lambda: TurnSealer(*TurnSealer.new()).open(kept, "org", "providers", "p", "key", "api.example.com")):
+        with pytest.raises(ValueError, match="does not open"):
+            attempt()
+    assert runner.open(sealed, "org", "providers", "p", "key") == "sk-real" and not for_the_runner(sealed)       # sealed before there was one
+    with pytest.raises(ValueError, match="not sealed for the runner"):
+        TurnSealer(public, private).open(sealed, "org", "providers", "p", "key")
+    assert key_from("a long random secret", "one purpose") != key_from("a long random secret", "another") and len(key_from("s", "p")) == 32
     good = {"HG_DATABASE_URL": "postgresql://x", "HG_SECRET_KEY": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", "HG_PROXY_KEY": "k"}
     settings = Settings.from_env({**good, "HG_EXTENSIONS": "a:B, c:D"})
     assert (settings.namespace, settings.port, settings.blobs, settings.extensions) == ("hg", 8000, "/data/blobs", ("a:B", "c:D"))
     assert Settings.from_env({**good, "HG_SECRET_KEY": ""}).secret_key is None       # an extension's sealer may stand in for it
+    assert settings.proxy_key == "k" and Settings.from_env({**good, "HG_PROXY_KEY": ""}).proxy_key is None       # the API is given none
+    assert settings.runtime == "runsc" and Settings.from_env({**good, "HG_RUNTIME": "runc"}).runtime == "runc"   # gVisor, unless it is said
     assert settings.sandbox_subnet == "198.18.0.0/16" and Settings.from_env({**good, "HG_SANDBOX_SUBNET": "10.9.0.0/20"}).sandbox_subnet == "10.9.0.0/20"
-    for wrong, why in (({"HG_SECRET_KEY": "short"}, "32 random bytes"), ({"HG_PORT": "0"}, "HG_PORT"), ({"HG_RUNTIME": "kata"}, "HG_RUNTIME"),
+    for wrong, why in (({"HG_SECRET_KEY": "short"}, "32 random bytes"), ({"HG_PORT": "0"}, "HG_PORT"), ({"HG_RUNTIME": "kata"}, "HG_RUNTIME"), ({"HG_RUNTIME": "auto"}, "must be said"),
                        ({"HG_SANDBOX_SUBNET": "10.9.8.0/28"}, "HG_SANDBOX_SUBNET"), ({"HG_SANDBOX_SUBNET": "nonsense"}, "HG_SANDBOX_SUBNET"),
                        ({"HG_DATABASE_URL": ""}, "HG_DATABASE_URL is required")):
         with pytest.raises(SettingsError, match=why):

@@ -83,6 +83,12 @@ class Turn:
 COLUMNS = ", ".join(field.name for field in fields(Turn))
 
 
+def _goes(hosts: Sequence[str], tls: bool) -> tuple[str, ...]:
+    """Where a credential goes, as part of the place it is sealed to: one whose hosts were changed where it is
+    kept does not open."""
+    return (*sorted(hosts), "tls" if tls else "plain")
+
+
 class Turns:
     def __init__(self, db: Database, sealer: Sealer, tell: Tell) -> None:
         self._db = db
@@ -100,7 +106,8 @@ class Turns:
         are kept sealed beside it until the turn ends."""
         turn_id, line, org_id, stored = new_id("response"), resolved.line, who.org_id, request.get("store") is not False
         sealed = {secret.placeholder: {"hosts": list(secret.hosts), "tls": secret.tls, "value": self._sealer.seal(
-            secret.value, org_id, "turns", turn_id, secret.placeholder)} for secret in credentials}
+            secret.value, org_id, "turns", turn_id, secret.placeholder, *_goes(secret.hosts, secret.tls))}
+            for secret in credentials}
         async with self._db.tx(org_id) as conn:
             session_id = None
             if parent is not None and stored:
@@ -111,8 +118,8 @@ class Turns:
                     session_id = parent.session_id
             if session_id is None:
                 session_id = new_id("session")
-                await conn.execute("INSERT INTO sessions (id, org_id, forked_from_turn_id) VALUES (%s, %s, %s)",
-                                   [session_id, org_id, parent.id if parent else None])
+                await conn.execute("INSERT INTO sessions (id, org_id, owner, forked_from_turn_id) VALUES "
+                                   "(%s, %s, %s, %s)", [session_id, org_id, who.subject, parent.id if parent else None])
             row = await (await conn.execute(
                 "INSERT INTO turns (id, org_id, session_id, parent_id, number, status, environment, harness, "
                 "provider, model, request, credentials, store, principal, key_id) "
@@ -144,8 +151,13 @@ class Turns:
         row = await self._db.one(turn.org_id, "SELECT credentials FROM turns WHERE org_id = %s AND id = %s",
                                  [turn.org_id, turn.id])
         return tuple(BoundSecret(tuple(kept["hosts"]), self._sealer.open(
-            kept["value"], turn.org_id, "turns", turn.id, placeholder), placeholder, tls=kept["tls"])
-            for placeholder, kept in (row["credentials"] if row else {}).items())
+            kept["value"], turn.org_id, "turns", turn.id, placeholder, *_goes(kept["hosts"], kept["tls"])),
+            placeholder, tls=kept["tls"]) for placeholder, kept in (row["credentials"] if row else {}).items())
+
+    async def senders(self, turn_ids: Sequence[str]) -> dict[str, tuple[str, str | None]]:
+        """Who sent each of these turns, and with which key: for what is counted against whoever used it."""
+        rows = await self._db.all(None, "SELECT id, principal, key_id FROM turns WHERE id = ANY(%s)", [list(turn_ids)])
+        return {row["id"]: (row["principal"], row["key_id"]) for row in rows}
 
     async def chain(self, org_id: str, turn_id: str) -> list[Turn]:
         """The turns before this one, back to the first of its session and through forks, oldest first."""

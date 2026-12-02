@@ -1,8 +1,10 @@
 """The two applications a platform serves: the public API, for whoever is authenticated, with the console's pages
-beside it; and the internal one, which only the egress proxy calls, on the installation's own network."""
+beside it, which the API process serves; and the internal one, which only the egress proxy calls, on the
+installation's own network, and which the runner serves: it is where a turn's secrets are told."""
 
 import hmac
 import json
+import logging
 from collections import Counter
 from collections.abc import Sequence
 from typing import Any
@@ -18,6 +20,9 @@ from harnessgateway.domain.egress import Connection
 from harnessgateway.errors import Invalid, NotFound, Unauthorized
 from harnessgateway.platform import Platform
 from harnessgateway.settings import SettingsError
+from harnessgateway.store.once import RUNTIME
+
+log = logging.getLogger(__name__)
 
 
 def _added(own: Sequence[BaseRoute], added: Sequence[BaseRoute]) -> list[BaseRoute]:
@@ -41,13 +46,14 @@ def public_app(platform: Platform) -> Starlette:
         return JSONResponse({"status": "ok"})
 
     async def readyz(_: Request) -> Response:
-        """Whether the process can do its work: reach the database, and reach what runs its sandboxes."""
+        """Whether a request can be taken: the database is reached, and a runner has started on it. Why not is
+        for the process's own log: this is asked by anyone."""
         try:
-            await platform.db.one(None, "SELECT 1")
-            await platform.driver.isolation()
-        except Exception as error:
-            return JSONResponse({"status": "not ready", "reason": str(error)[:200]}, 503)
-        return JSONResponse({"status": "ready"})
+            ready = await platform.once.said(RUNTIME) is not None
+        except Exception:
+            log.exception("the database could not be reached")
+            ready = False
+        return JSONResponse({"status": "ready" if ready else "not ready"}, 200 if ready else 503)
 
     own = [Route("/healthz", healthz), Route("/readyz", readyz),
            *responses.routes(api), *files.routes(api), *containers.routes(api), *views.routes(api),
@@ -58,10 +64,23 @@ def public_app(platform: Platform) -> Starlette:
 
 def internal_app(platform: Platform) -> Starlette:
     """What the egress proxy asks of the platform. The proxy proves itself with the key the two share."""
+    proxy_key = platform.settings.proxy_key
+    assert proxy_key, "the internal API is served by the process that holds the proxy's key"
+
     def from_the_proxy(request: Request) -> None:
         scheme, _, key = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(key.encode(), platform.settings.proxy_key.encode()):
+        if scheme.lower() != "bearer" or not hmac.compare_digest(key.encode(), proxy_key.encode()):
             raise Unauthorized("the proxy key is required")
+
+    async def readyz(_: Request) -> Response:
+        """Whether the runner can do its work: reach the database, and reach what runs its sandboxes."""
+        try:
+            await platform.db.one(None, "SELECT 1")
+            await platform.driver.isolation()
+        except Exception:
+            log.exception("the runner is not ready")
+            return JSONResponse({"status": "not ready"}, 503)
+        return JSONResponse({"status": "ready"})
 
     async def authority(request: Request) -> Any:
         from_the_proxy(request)
@@ -88,20 +107,28 @@ def internal_app(platform: Platform) -> Starlette:
         except (KeyError, TypeError, ValueError):
             raise Invalid("what passed is `connections`, each one whole, and `lost`, each an organization's "
                           "bytes") from None
-        sent: Counter[str] = Counter()
-        received: Counter[str] = Counter()
-        for org_id, out, back in [*lost, *((each.org_id, each.sent, each.received) for each in connections)]:
-            sent[org_id] += out
-            received[org_id] += back
-        for org_id in sent.keys() | received.keys():
-            if sent[org_id] or received[org_id]:
-                await platform.usage.add(org_id, network_out_bytes=sent[org_id], network_in_bytes=received[org_id])
+        whose = await platform.turns.senders([each.subject_id for each in connections])
+        nobody: tuple[str, str | None] = ("", None)            # an install's bytes, and those of connections not told
+        counted: list[tuple[tuple[str, str, str | None], int, int]] = [
+            ((org_id, *nobody), out, back) for org_id, out, back in lost]
+        counted += [((each.org_id, *whose.get(each.subject_id, nobody)), each.sent, each.received)       # a turn's are
+                    for each in connections]                                                             # its sender's
+        sent: Counter[tuple[str, str, str | None]] = Counter()
+        received: Counter[tuple[str, str, str | None]] = Counter()
+        for used_by, out, back in counted:
+            sent[used_by] += out
+            received[used_by] += back
+        for used_by in sent.keys() | received.keys():
+            if sent[used_by] or received[used_by]:
+                await platform.usage.add(used_by[0], by=used_by[1], key=used_by[2], network_out_bytes=sent[used_by],
+                                         network_in_bytes=received[used_by])
         for each in connections:
             about = each.to_json()
             await platform.announce("egress.connection", about.pop("org_id"), **about)
         return {}
 
     return Starlette(routes=[
+        Route("/readyz", readyz),
         Route("/internal/authority", answered(authority), methods=["GET"]),
         Route("/internal/policy", answered(policy), methods=["POST"]),
         Route("/internal/passed", answered(passed), methods=["POST"]),

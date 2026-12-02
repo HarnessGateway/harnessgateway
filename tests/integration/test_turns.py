@@ -258,7 +258,10 @@ async def test_a_turn_that_is_not_stored_leaves_nothing_and_its_parents_session_
     await platform.forget(ORG, unkept.id)
     with pytest.raises(NotFound):
         await platform.sessions.get(ORG, unkept.session_id)
-    assert not driver.folder(driver.plans[-1], "/work").exists()
+    gone = driver.folder(driver.plans[-1], "/work")            # whoever deletes a session holds no folder: it says which
+    assert gone.exists() and len(await platform.sessions.removals()) == 2       # are to go, and the runner removes them
+    await housekeep(platform, elapsed_s=0)
+    assert not gone.exists() and await platform.sessions.removals() == []
     driver.writes = {}
     again = await run(platform, previous_response_id=first.id)              # the session continues, as if it had not been
     assert again.session_id == first.session_id and await work_files(platform, again) == {"a.txt": b"one"}
@@ -284,7 +287,9 @@ async def test_housekeeping_and_deleting_remove_what_nobody_needs(platform: Plat
     assert (await work_files(platform, again))["big.bin"] == b"x" * 1000 and (work / "big.bin").is_file()
     await platform.remove_session(ORG, turn.session_id, by=BY)
     assert await platform.db.all(None, "SELECT id FROM turns") == [] and await platform.db.all(None, "SELECT id FROM snapshots") == []
-    assert all(row["refs"] == 0 for row in await chunk_rows(platform)) and not work.exists()
+    assert all(row["refs"] == 0 for row in await chunk_rows(platform)) and work.exists()
+    await housekeep(platform, elapsed_s=0)                     # its folders go with the runner's next round
+    assert not work.exists()
     assert await platform.snapshots.collect(grace_s=3600) == 0 and await platform.snapshots.collect(grace_s=0) == 1
     after = await platform.usage.total(ORG)                    # what was used stays used; what is stored is less
     assert after["storage_byte_seconds"] == stored["storage_byte_seconds"] and after["storage_bytes"] < stored["storage_bytes"]

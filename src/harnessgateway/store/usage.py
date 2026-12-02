@@ -19,24 +19,25 @@ _STORED = " + ".join(f"COALESCE((SELECT sum(bytes) FROM {table} WHERE org_id = o
 
 def _adding(columns: tuple[str, ...], values: str) -> str:
     sums = ", ".join(f"{column} = usage.{column} + EXCLUDED.{column}" for column in columns)
-    return (f"INSERT INTO usage (org_id, day, {', '.join(columns)}) {values} "
-            f"ON CONFLICT (org_id, day) DO UPDATE SET {sums}")
+    return (f"INSERT INTO usage (org_id, day, subject, key_id, {', '.join(columns)}) {values} "
+            f"ON CONFLICT (org_id, day, subject, key_id) DO UPDATE SET {sums}")
 
 
 class Usage:
     def __init__(self, db: Database) -> None:
         self._db = db
 
-    async def add(self, org_id: str, **amounts: float) -> None:
-        """Add to what the organization used today."""
+    async def add(self, org_id: str, *, by: str = "", key: str | None = None, **amounts: float) -> None:
+        """Add to what the organization used today: `by` is whose use it was and `key` the API key they came with,
+        where it was someone's."""
         assert amounts and set(amounts) <= set(AMOUNTS)
         columns = tuple(amounts)
-        await self._db.run(org_id, _adding(columns, f"VALUES (%s, {_TODAY}, {', '.join(['%s'] * len(columns))})"),
-                           [org_id, *amounts.values()])
+        values = f"VALUES (%s, {_TODAY}, %s, %s, {', '.join(['%s'] * len(columns))})"
+        await self._db.run(org_id, _adding(columns, values), [org_id, by, key or "", *amounts.values()])
 
     async def add_stored(self, elapsed_s: float) -> None:
         """Add what every organization stores now, held for the time since this was last done."""
-        held = f"SELECT o.id, {_TODAY}, ({_STORED}) * %s FROM orgs o"
+        held = f"SELECT o.id, {_TODAY}, '', '', ({_STORED}) * %s FROM orgs o"
         await self._db.run(None, _adding(("storage_byte_seconds",), held), [elapsed_s])
 
     async def total(self, org_id: str, *, start: date | None = None, end: date | None = None) -> dict[str, Any]:

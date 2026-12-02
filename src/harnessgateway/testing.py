@@ -23,6 +23,7 @@ from harnessgateway.runner.turn import TurnRunner
 from harnessgateway.serve import prepared
 from harnessgateway.settings import Settings
 from harnessgateway.store.db import Database
+from harnessgateway.store.once import RUNTIME
 from harnessgateway.store.turns import Turn
 
 TEXT: list[dict[str, Any]] = [
@@ -137,10 +138,15 @@ async def emptied(url: str) -> Database:
 
 
 async def platform_on(db: Database, settings: Settings) -> Platform:
-    """A platform as `serve` makes one, on an open database, with the stand-in driver for its sandboxes unless the
-    settings name a driver of an extension's."""
+    """A platform as its processes make one, on an open database, with the stand-in driver for its sandboxes unless
+    the settings name a driver of an extension's. With the proxy's key in its settings, as `settings_for` gives
+    them, it is the runner and the API in one: it opens what it seals, and has said what runs its sandboxes."""
     stand_in = FakeDriver(settings.data / "folders") if settings.driver == "docker" else None
-    return await prepared(settings, db, driver=stand_in)
+    platform = await prepared(settings, db, driver=stand_in)
+    if settings.proxy_key is not None:
+        runs = {"driver": platform.driver.name, "isolation": await platform.driver.isolation()}
+        await platform.once.say(RUNTIME, runs)
+    return platform
 
 
 async def run_next(platform: Platform) -> Turn | None:
@@ -151,7 +157,7 @@ async def run_next(platform: Platform) -> Turn | None:
 
 
 def public(platform: Platform, key: str = "") -> httpx.AsyncClient:
-    """A caller of the platform's public API as `serve` serves it, with no network between; with `key`, as whoever
+    """A caller of the platform's public API as the API serves it, with no network between; with `key`, as whoever
     holds that credential."""
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app(platform)), base_url="http://hg", timeout=30,
                              headers={"Authorization": f"Bearer {key}"} if key else {})

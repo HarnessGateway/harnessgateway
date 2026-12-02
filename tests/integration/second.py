@@ -8,7 +8,7 @@ from typing import Any
 from starlette.requests import Request
 from starlette.routing import BaseRoute
 
-from harnessgateway.edition import Api, Change, Connection, EgressPolicy, Extension, Forbidden, Platform, Principal
+from harnessgateway.edition import Api, Change, Connection, EgressPolicy, Extension, Forbidden, On, Platform, Principal
 
 HERE = Path(__file__).parent
 DENIED = "denied-by-second.example.com"
@@ -28,7 +28,7 @@ class Second(Extension):
     async def start(self, platform: Platform) -> None:
         self.started_after = [each["name"] for each in platform.extensions.described()]
 
-    async def authorize(self, who: Principal, action: str) -> None:
+    async def authorize(self, who: Principal, action: str, on: On) -> None:
         if action == "notes.read" and who.subject == "stranger":
             raise Forbidden("the second extension does not know this caller")
 

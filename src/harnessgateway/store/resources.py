@@ -14,7 +14,7 @@ from harnessgateway.domain.line import NONE, Line
 from harnessgateway.domain.package import read_archive, write_archive
 from harnessgateway.domain.resolve import Resolved, resolve
 from harnessgateway.domain.resources import KINDS, SINGULAR, VALUE_MAX, Environment, Harness, Provider
-from harnessgateway.domain.sealing import Sealer
+from harnessgateway.domain.sealing import Sealer, for_the_runner
 from harnessgateway.errors import Invalid, NotFound
 from harnessgateway.ids import check_name, new_id
 from harnessgateway.store.blobs import BlobStore
@@ -35,6 +35,14 @@ class Resource:
     sealed: dict[str, str]                     # secret name -> sealed value
     created_at: datetime
     updated_at: datetime
+
+    def named(self) -> dict[str, Any]:
+        """The resource as whoever may only name it sees it: that it is there, and what a model line needs of it
+        (the harnesses an environment carries, the APIs a provider speaks). Nothing of what it holds."""
+        about = {"environments": {"harnesses": self.spec.get("harnesses", [])},
+                 "providers": {"apis": sorted(self.spec.get("apis", {}))}}.get(self.kind, self.spec)
+        return {"name": self.name, **about, "created_at": self.created_at.isoformat(),
+                "updated_at": self.updated_at.isoformat()}
 
     def shown(self) -> dict[str, Any]:
         """The resource as the API shows it: its definition in full, and which secrets have a value. Never the
@@ -103,7 +111,8 @@ class Resources:
 
     async def apply(self, org_id: str, kind: str, name: str, sent: Mapping[str, Any], *, by: str) -> Resource:
         """Make a definition, or replace the one of that name. A secret that is not sent keeps its value; null
-        removes it. A harness is not made this way: it is its package."""
+        removes it. A secret is sealed to where it goes, so one that is kept while its definition sends it
+        somewhere else is refused: it is sent again. A harness is not made this way: it is its package."""
         check_name(name, "name")
         if kind == "harnesses":
             raise Invalid("a harness is its package: send the archive, or a session and the folder in its work")
@@ -118,11 +127,17 @@ class Resources:
             declared = definition.secret_names()
             sealed = {secret: value for secret, value in (row["sealed"] if row else {}).items()
                       if secret in declared and secret not in values}
+            before = KINDS[kind].load(row["spec"]) if row else None
+            for secret in sealed:                  # kept as it was: it must still go where it was sealed to go
+                if before is not None and before.goes(secret) != definition.goes(secret):
+                    param = "key" if kind == "providers" else f"secrets.{secret}.value"
+                    raise Invalid(f"{param} is sealed to where it goes ({', '.join(before.goes(secret))}): to send "
+                                  f"it anywhere else, send it again", param=param)
             for secret, value in values.items():
                 if secret not in declared:
                     raise Invalid(f"{secret} is not a secret this {SINGULAR[kind]} declares", param=secret)
                 if value is not None:
-                    sealed[secret] = self._sealer.seal(value, org_id, kind, name, secret)
+                    sealed[secret] = self._sealer.seal(value, org_id, kind, name, secret, *definition.goes(secret))
             if isinstance(definition, Environment):
                 if unset := sorted(set(declared) - set(sealed)):
                     raise Invalid(f"secrets.{unset[0]}.value is required", param=f"secrets.{unset[0]}.value")
@@ -165,10 +180,36 @@ class Resources:
                     [name, org_id, name])
             await self._tell(conn, Change(f"{kind}.deleted", org_id, by, name))
 
+    def _opened(self, org_id: str, kind: str, name: str, secret: str, value: str, goes: tuple[str, ...]) -> str:
+        """One secret value, opened: as it is sealed now, to where it goes; or as it was sealed before 3.0."""
+        return self._sealer.open(value, org_id, kind, name, secret, *(goes if for_the_runner(value) else ()))
+
     async def secrets(self, org_id: str, kind: str, name: str) -> dict[str, str]:
-        """A definition's secret values, opened. Only what the egress proxy is to be told ever asks."""
+        """A definition's secret values, opened. Only what the egress proxy is to be told ever asks, and only the
+        runner can."""
         found = await self.get(org_id, kind, name)
-        return {secret: self._sealer.open(value, org_id, kind, name, secret) for secret, value in found.sealed.items()}
+        definition = KINDS[kind].load(found.spec)
+        return {secret: self._opened(org_id, kind, name, secret, value, definition.goes(secret))
+                for secret, value in found.sealed.items()}
+
+    async def reseal(self) -> int:
+        """Seal again, for the runner and to where each goes, every secret that was sealed before 3.0 by the
+        installation's key. How many. The runner does it when it starts: from then on no other process opens one."""
+        changed = 0
+        async with self._db.tx() as conn:
+            rows = await (await conn.execute("SELECT org_id, kind, name, spec, sealed FROM resources "
+                                             "WHERE sealed <> '{}' FOR UPDATE")).fetchall()
+            for row in rows:
+                old = {secret: value for secret, value in row["sealed"].items() if not for_the_runner(value)}
+                if not old:
+                    continue
+                definition, where = KINDS[row["kind"]].load(row["spec"]), (row["org_id"], row["kind"], row["name"])
+                again = {secret: self._sealer.seal(self._opened(*where, secret, value, ()), *where, secret,
+                                                   *definition.goes(secret)) for secret, value in old.items()}
+                await conn.execute("UPDATE resources SET sealed = %s WHERE org_id = %s AND kind = %s AND name = %s",
+                                   [Jsonb({**row["sealed"], **again}), *where])
+                changed += len(again)
+        return changed
 
     async def package(self, org_id: str, digest: str) -> bytes:
         return await self._blobs.get(package_key(org_id, digest))
@@ -200,9 +241,9 @@ class Resources:
             assert row is not None
             yield Install(row["id"], row["status"] == "ready", conn)
 
-    async def unused_installs(self) -> list[str]:
-        """Forget the packages no harness has been made from for an hour. The ids of their installs, whose
-        folders the caller removes."""
+    async def unused_installs(self) -> list[tuple[str, str]]:
+        """Forget the packages no harness has been made from for an hour. Their installs, each as its
+        organization and its id, whose folders the caller removes."""
         async with self._db.tx() as conn:
             gone = await (await conn.execute(
                 "DELETE FROM packages p WHERE NOT EXISTS (SELECT 1 FROM resources r WHERE r.org_id = p.org_id "
@@ -210,8 +251,9 @@ class Resources:
                 "AND p.created_at < now() - interval '1 hour' RETURNING org_id, digest")).fetchall()
             installs = []
             for row in gone:
-                installs += await (await conn.execute("DELETE FROM installs WHERE org_id = %s AND digest = %s "
-                                                      "RETURNING id", [row["org_id"], row["digest"]])).fetchall()
+                installs += await (await conn.execute(
+                    "DELETE FROM installs WHERE org_id = %s AND digest = %s RETURNING org_id, id",
+                    [row["org_id"], row["digest"]])).fetchall()
         for row in gone:
             await self._blobs.delete(package_key(row["org_id"], row["digest"]))
-        return [install["id"] for install in installs]
+        return [(install["org_id"], install["id"]) for install in installs]
