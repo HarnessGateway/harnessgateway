@@ -24,9 +24,11 @@ async def main() -> None:
 asyncio.run(main())
 EMPTY
 key=$(uv run harnessgateway init | awk 'END {print $NF}')
-uv run harnessgateway serve > "$data/serve.log" 2>&1 &
+uv run harnessgateway runner > "$data/runner.log" 2>&1 &
+runner=$!
+HG_PROXY_KEY= uv run harnessgateway api > "$data/api.log" 2>&1 &           # the API is given no proxy key
 server=$!
-stopped() { code=$?; kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; [ "$code" = 0 ] || tail -30 "$data/serve.log"; rm -rf "$data"; exit "$code"; }
+stopped() { code=$?; kill "$server" "$runner" 2>/dev/null || true; wait "$server" "$runner" 2>/dev/null || true; [ "$code" = 0 ] || tail -30 "$data/api.log" "$data/runner.log"; rm -rf "$data"; exit "$code"; }
 trap stopped EXIT INT TERM
 for _ in $(seq 60); do curl -fsS -o /dev/null "http://127.0.0.1:$port/readyz" 2>/dev/null && break; sleep 0.5; done
 HG_URL="http://127.0.0.1:$port" HG_KEY="$key" node tests/e2e/chain.cjs

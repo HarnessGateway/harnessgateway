@@ -15,10 +15,12 @@ import { usage } from "./pages/usage.js";
 
 const own = (id, label, page, action) => ({ id, label, page, action, icon: id });
 // A page is listed for whoever may read what it shows. What changes something is offered on it to whoever may do
-// that: writing for what makes or saves, deleting for what removes.
+// that: writing for what makes or saves, deleting for what removes. Providers and Environments show what each holds
+// (its addresses, its network, its variables), so they are listed for whoever may open a definition: whoever only
+// names one in a model line picks it in the chat, and is shown nothing of how it is made.
 const NAV = [
   ["", [own("chat", "Chat", chat, "responses.write")]],
-  ["Resources", [own("providers", "Providers", providers, "providers.read"), own("environments", "Environments", environments, "environments.read"),
+  ["Resources", [own("providers", "Providers", providers, "definitions.read"), own("environments", "Environments", environments, "definitions.read"),
                  own("harnesses", "Harnesses", harnesses, "harnesses.read")]],
   ["Activity", [own("sessions", "Sessions", sessions, "sessions.read"), own("usage", "Usage", usage, "usage.read")]],
   ["Organization", [own("keys", "API keys", keys, "keys.read")]],

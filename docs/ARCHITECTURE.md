@@ -5,6 +5,13 @@
 A Responses request becomes a **turn**; a turn runs one **harness package** in one **sandbox**; what the harness
 prints becomes the response.
 
+## One rule
+
+A session carries state, and never authority. Its two folders go wherever it goes, to any environment, harness,
+provider, or model. Everything a turn may do is granted to that turn alone, by name, and ends with it. So nothing
+is trusted for where it is, nothing is allowed unless it is named, and each part holds only what its work needs:
+the last section says what that makes of each boundary.
+
 ## The four contracts
 
 Everything else may change. These are what users, packages and editions are written against.
@@ -24,21 +31,23 @@ Everything else may change. These are what users, packages and editions are writ
 ## A turn, start to finish
 
 ```
-POST /v1/responses ──▶ validate ──▶ resolve the model line ──▶ a row in `turns`, status queued
-                                                                      │  (announced on a channel)
-   a runner, in any process, claims it with a row lock ◀──────────────┘
+the API ── POST /v1/responses ──▶ validate ──▶ may the caller use each part of the line, by name? ──▶ a row in
+                                                  `turns`, status queued      (announced on a channel)
+                                                                      │
+   the runner claims it with a row lock ◀─────────────────────────────┘
         │
-        ├─ install     the harness's package for the environment's image, once ever, held by a database lock
+        ├─ install     the harness's package for the environment's image, once ever, in a sandbox of its own
         ├─ restore     the session's two folders from its last snapshot, unless they already hold it
         ├─ inputs      request.json, previous.json, handover.txt, uploaded files, the startup script
-        ├─ grant       what this sandbox may reach, with its secrets, kept sealed until the sandbox ends
-        ├─ sandbox     one hardened container; each line it prints is an event, a log line, or the end
+        ├─ grant       what this one sandbox may reach, the secrets that may be sent for it, sealed until it ends
+        ├─ sandbox     one hardened container on a network of its own; each line it prints is checked and counted
         ├─ save        the two folders as a snapshot: only chunks not already kept are written (unless store is false)
-        └─ conclude    the response, once; the event that ends its stream
+        └─ conclude    the response, once; the event that ends its stream; the grant is gone
 ```
 
-Whoever is waiting on the request (blocking, or on a stream) is following the turn's events in the database, so
-the process that answers need not be the one that runs the turn.
+Whoever is waiting on the request (blocking, or on a stream) is following the turn's events in the database. The
+process that answers never runs the turn: the API takes requests and holds nothing a sandbox needs, and the runner
+runs sandboxes and takes no request.
 
 ## Why each part is where it is
 
@@ -47,9 +56,9 @@ the process that answers need not be the one that runs the turn.
 | `domain/` | Every rule, as pure functions and data | A rule that touches nothing can be tested exhaustively and read alone |
 | `store/` | PostgreSQL and blobs | One module per group of tables: a table has one owner |
 | `driver/` | Folders in and out, and running a sandbox | The only code that knows the infrastructure. Docker here; a cluster elsewhere |
-| `runner/` | The order of a turn's steps | It knows the steps and none of the mechanisms |
+| `runner/` | The order of a turn's steps, and a sandbox under its limits | It knows the steps and none of the mechanisms. A process of its own: the only one that can start a sandbox or open a secret, and it faces nothing outside |
 | `proxy/` | The sandbox's only way out | A process of its own, with no database and no sealing key: what faces untrusted code holds nothing worth stealing but the secrets of sandboxes running right now |
-| `api/` | HTTP in, HTTP out | It validates and delegates; it decides nothing |
+| `api/` | HTTP in, HTTP out | It validates and delegates; it decides nothing. A process of its own: what faces callers has no socket, no sandbox's folder, and no key that opens a secret |
 | `extensions.py` | The seams, and what several extensions together mean at each | So that an edition adds to the core instead of changing it |
 | `edition.py`, `testing.py` | Everything of the core an extension imports, and what its tests are written with | So that the rest of the core may move without breaking an edition. Nothing in the core imports them |
 | `packages/`, `environments/` (the repository's, beside `src/`) | The packages that ship, and the environment an organization starts with | Given through the same stores as anything an organization adds: the platform still knows no harness |
@@ -102,8 +111,10 @@ A driver keeps a session's folders warm between turns; `sessions.folder_snapshot
 When that is not the one a turn continues from (a fork, an evicted idle session, a save that failed), the driver
 restores them first.
 
-The Docker driver keeps every folder as a sub-folder of one data volume and does the file work itself. A sandbox is
-given its own sub-folders with `volume-subpath`, and never the volume.
+The Docker driver keeps every folder as a sub-folder of one data volume, each under its organization, and does the
+file work itself. A sandbox is given its own sub-folders with `volume-subpath`, and never the volume. The driver
+never passes through a link an agent made: not when it saves, and not when it measures folders a sandbox is
+writing to.
 
 ## Handover
 
@@ -126,33 +137,38 @@ session of its own, no snapshot is taken, and the session is removed once the an
 
 ## Many processes
 
-Nothing a turn needs lives in one process's memory.
+Three kinds of process, each given what its work needs and nothing else: the API (callers), the runner (turns,
+housekeeping, and what the proxy asks), and the proxy (sandboxes). Nothing a turn needs lives in one process's
+memory.
 
 - **The queue** is the `turns` table: `FOR UPDATE SKIP LOCKED` claims a turn for one runner.
 - **Liveness** is a heartbeat: a turn whose runner has been silent is ended by any other runner, and what is left of
   its sandbox is discarded.
-- **The stream** is the `events` table plus `NOTIFY`: any process can serve any turn's stream from any point.
-- **Grants** (what a running sandbox may reach) are rows, sealed, so the proxy can ask any process.
-- **Installs** are held by an advisory lock, so two processes never install the same package for the same image.
-- **Housekeeping** is a round taken by whichever process asks first.
+- **The stream** is the `events` table plus `NOTIFY`: any API process can serve any turn's stream from any point,
+  and hears every turn on one connection, however many callers follow.
+- **Grants** (what a running sandbox may reach) are rows, sealed for the runner, so the proxy can ask any runner.
+- **Installs** are held by an advisory lock, so two runners never install the same package for the same image.
+- **Housekeeping** is a round taken by whichever runner asks first.
 
-One process on one host is the community deployment. The same code runs as several.
+One of each on one host is the community deployment. The same code runs as several.
 
 ## Installing and updating
 
 The image is the whole distribution: it prints the Compose file it is run with (`harnessgateway compose`) and a new
 installation's secrets (`harnessgateway secrets`), and `harnessgateway init` prints the first API key, once, to
-whoever runs it, and never into a log. An update is the same Compose command with a newer image: `serve` brings
-the schema up to date before it serves anything.
+whoever runs it, and never into a log. An update is the same Compose command with a newer image: each process
+brings the schema up to date before it does anything, and the runner seals again whatever an earlier version
+sealed another way.
 
 ## Organizations
 
 Every row carries `org_id`, every blob key begins with it, and every transaction on an organization's rows sets
 `hg.org_id`. The core creates one organization and has no way to make another. It has one person, too: its owner,
 whom every API key acts as. What a caller makes is theirs (a session, an uploaded file, a key), and each key says
-who made it and how it ends. A key may be limited to some actions and given a time it ends, and that is checked
-before an edition is asked anything: an edition adds who people are and what their roles allow, in the same
-patterns. An edition with many adds how they
+who made it and how it ends. Every check is of an action on a target (the kind of thing, which one, and whose it
+is), in one place. A key may be limited to some actions and given a time it ends, and that is checked before an
+edition is asked anything: an edition adds who people are, what their roles allow, in the same patterns, and any
+grouping of what an organization has, which it decides by the target it is told. An edition with many adds how they
 are made, how a caller is matched to one, and row-level policies on that setting; the core's queries do not change.
 
 ## Editions
@@ -167,21 +183,28 @@ route, a table, a page) never takes the place of another's or of the core's. Two
 - **The schema belongs to its owners.** Each applied file is recorded with the layer it came from, so every layer
   numbers its own files, and a database a later version changed is refused at start.
 
-## Security, in order of what matters
+## Security: every boundary, and what holds it
 
-1. **The sandbox**: read-only root, all capabilities dropped, no new privileges, a non-root user, its own limits on
-   CPU, memory, processes and disk, a time limit, and gVisor when the host has it.
-2. **The network**: a sandbox is on an internal network whose only other member is the proxy. The environment says
-   what may be reached; private and local addresses never are, unless the operator names them.
-3. **Secrets**: sealed at rest; given to the proxy only for sandboxes running now; never in a sandbox, a log, a
-   response or an error. A sandbox that prints its "key" prints a placeholder.
-4. **Untrusted files**: what an agent wrote is saved without following links and without running anything. A
-   browser is shown it only through a link that is the permission (one session, one hour), and only sandboxed: a
-   page an agent built runs in an origin of its own, and can neither read the page that shows it nor call the API.
-5. **Validation**: at every boundary, with a refusal that names what was wrong.
+Whatever runs in a sandbox is untrusted by design: a harness is run with nobody there, acting without asking. So
+security is the boundary around it, and around each part of the platform.
+
+| Boundary | What holds it |
+|---|---|
+| **A sandbox and the host** | Read-only root, all capabilities dropped, no new privileges, a non-root user, limits on CPU, memory, and processes, and gVisor, which the platform requires unless an installation says its sandboxes share the host's kernel |
+| **A sandbox and the network** | A network of its own, whose only other member is the proxy. The environment names what may be reached, and a new one names nothing. A host is decided as what it is however it is written, and again as each address it resolves to. Only an address the whole internet routes to is reached, unless the operator names a host |
+| **A sandbox and another sandbox** | Nothing joins them: no network, no folder. A view link opens one session |
+| **A sandbox and a secret** | No secret enters one. A secret is put in by the proxy, only to the host it is bound to, only over TLS the proxy verified; a placeholder on its way anywhere else is refused. A sandbox that prints its "key" prints a placeholder |
+| **A turn and the platform** | Hard limits on what one turn may use of it: its time, its disk (an install's too), what it may print, and the connections it holds. Folders are measured without passing through a link |
+| **A caller and a thing** | One check, of an action on a target: the key's scopes, whose the thing is, and every extension. Using a definition opens nothing of what it holds |
+| **The API and a secret** | The API stores every secret a caller sends and can open none: a turn's secrets are sealed for the runner, each to where it goes, so one moved in the database does not open |
+| **The API and the host** | The API has no socket that starts a sandbox, no folder one is given, no capability, and a root it cannot write. The runner, which has them, takes no caller's request |
+| **What an agent made and a person** | It is saved without following links and without running anything. A browser is shown it only through a link that is the permission (one session, an hour, and no longer than the key that made it), and only sandboxed: a page an agent built runs in an origin of its own, and can neither read the page that shows it nor call the API |
+
+Validation is at every boundary, with a refusal that names what was wrong.
 
 ## Usage
 
 The platform is infrastructure, so what it measures is infrastructure: processor time and memory of every sandbox
-(read from the runtime while it runs), bytes through the proxy, and bytes stored times how long. One row per
-organization per day. `GET /v1/usage` sums them; an edition that bills reads the same rows.
+(read from the runtime while it runs), bytes through the proxy, and bytes stored times how long. Each amount is
+kept by day, by who used it, and by the key they used it with. `GET /v1/usage` sums an organization's; an edition
+that bills, or shows people their own use, reads the same rows.

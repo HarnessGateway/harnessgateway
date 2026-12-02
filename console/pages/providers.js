@@ -31,7 +31,7 @@ function edit(provider) {
       "This provider speaks another API with the same key"),
     field("API key", h("input", { name: "key", type: "password", autocomplete: "off",
                                   placeholder: provider && provider.secrets_set.length ? "Set. Leave empty to keep it" : "sk-…" }),
-      "Sealed at rest. It never enters a sandbox: the egress proxy puts it into requests to this provider."),
+      "Sealed at rest, to where it is sent: a base URL at another host asks for it again. It never enters a sandbox: the egress proxy puts it into requests to this provider, over TLS."),
   ], provider ? "Save" : "Add provider", async form => {
     const sent = { apis: Object.fromEntries([...apis.children].map(node => [node.querySelector("[data-shape]").value, node.querySelector("[data-url]").value.trim()])) };
     if (form.elements.key.value) sent.key = form.elements.key.value;

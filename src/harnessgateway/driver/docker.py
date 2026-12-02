@@ -120,6 +120,7 @@ class DockerDriver:
         self._runtime_known = False
         self._proxy: tuple[float, str | None] = (0.0, None)      # until when it is believed, and the proxy's container
         self._tidied = False
+        self._dropping: set[asyncio.Task[None]] = set()          # networks being removed behind sandboxes that ended
 
     async def _docker(self, *args: str) -> tuple[int, str]:
         process = await asyncio.create_subprocess_exec("docker", *args, stdout=PIPE, stderr=STDOUT)
@@ -182,10 +183,13 @@ class DockerDriver:
         """A network of this sandbox's own, with the proxy on it: its name, and the proxy's address there. It is
         internal (no way out but the proxy), and it is cut from the pool at the first place that is free."""
         proxy, network = await self._proxy_container(), self._own(name)
-        await self._drop_network(network)                        # what an earlier sandbox of this name left
         for subnet in own_subnets(self._subnet, name):
-            code, said = await self._docker("network", "create", "--internal", "--subnet", subnet, "--label",
-                                            f"hg.namespace={self._namespace}", "--label", "hg.sandbox=1", network)
+            make = ("network", "create", "--internal", "--subnet", subnet, "--label",
+                    f"hg.namespace={self._namespace}", "--label", "hg.sandbox=1", network)
+            code, said = await self._docker(*make)
+            if code != 0 and "already exists" in said.lower():   # what an earlier sandbox of this name left
+                await self._drop_network(network)
+                code, said = await self._docker(*make)
             if code == 0:
                 address = str(ipaddress.ip_network(subnet)[2])   # the gateway has the first: the proxy takes the next
                 await self._checked("network", "connect", "--ip", address, "--alias", PROXY_HOST, network, proxy)
@@ -274,7 +278,11 @@ class DockerDriver:
         finally:
             if process.returncode is None:
                 process.kill()
-            await self.discard(plan.name)
+            await self._docker("rm", "--force", "--volumes", name)
+            if plan.networked:                     # its network goes behind it: nothing waits for that but the next
+                dropping = asyncio.create_task(self._drop_network(network))       # sandbox of the same name
+                self._dropping.add(dropping)
+                dropping.add_done_callback(self._dropping.discard)
 
     async def stop(self, name: str, grace_s: int) -> None:
         await self._docker("stop", "--time", str(grace_s), self._container(name))

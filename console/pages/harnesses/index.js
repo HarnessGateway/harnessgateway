@@ -22,6 +22,9 @@ const at = name => `/v1/harnesses/${encodeURIComponent(name)}`;
 const page = (name, tab = "") => `#/harnesses/${encodeURIComponent(name)}${tab && `/${tab.toLowerCase()}`}`;
 const carrying = (environments, name) => environments.filter(e => e.harnesses.includes(name)).map(e => e.name);
 const begun = (files, more = {}) => ({ files, filesChanged: true, carried: [], carriedBefore: [], open: "run", dirty: true, ...more });
+// An environment is saved whole, so which environments carry a harness is changed only by whoever may open one and
+// write it: anyone else is shown which do, and what they hold is never sent back as if it were all there is.
+const carries = () => may("definitions.read") && may("environments.write");
 
 async function draftOf(name, environments) {
   const key = `harnesses/${name}`, held = drafts.get(key);
@@ -88,11 +91,11 @@ function environmentsTab(draft, changed, environments) {
     environments.length ? environments.map(environment => {
       const carried = draft.carried.includes(environment.name);
       const option = h("label", { class: `option${carried ? " on" : ""}` },
-        h("input", { type: "checkbox", checked: carried, onchange: event => {
+        h("input", { type: "checkbox", checked: carried, disabled: !carries(), onchange: event => {
           draft.carried = event.target.checked ? [...draft.carried, environment.name].sort() : draft.carried.filter(name => name !== environment.name);
           option.classList.toggle("on", event.target.checked); changed();
         } }),
-        h("div", { class: "grow" }, h("b", {}, environment.name), h("div", { class: "muted small mono" }, environment.image)),
+        h("div", { class: "grow" }, h("b", {}, environment.name), h("div", { class: "muted small mono" }, environment.image || "")),
         mono(`${environment.name}/${draft.name}/provider/model`));
       return option;
     }) : h("div", { class: "empty" }, "No environment yet. Add one under Environments."));
@@ -108,7 +111,7 @@ async function harness(main, [name, tab = "files"]) {
         if (!(draft.files.get(program) || {}).executable) throw new Error(`A package needs an executable ${program}.`);
       }
       if (isNew || draft.filesChanged) await call("PUT", at(target), await pack(draft.files));
-      for (const environment of environments) {            // carried by an environment, or no longer
+      for (const environment of carries() ? environments : []) {       // carried by an environment, or no longer
         const carries = environment.harnesses.includes(target), wanted = draft.carried.includes(environment.name);
         if (carries !== wanted) await put(`/v1/environments/${encodeURIComponent(environment.name)}`, { ...definition(environment),
           harnesses: wanted ? [...environment.harnesses, target] : environment.harnesses.filter(carried => carried !== target) });
@@ -185,7 +188,7 @@ async function fromSession(given = {}) {
     const read = name => form.elements[name].value.trim(), name = read("name"), environment = environments.find(each => each.name === read("environment"));
     await put(at(name), { session: read("session"), path: read("path") || name });
     drafts.delete(`harnesses/${name}`);
-    if (environment && !environment.harnesses.includes(name)) {
+    if (environment && carries() && !environment.harnesses.includes(name)) {
       await put(`/v1/environments/${encodeURIComponent(environment.name)}`, { ...definition(environment), harnesses: [...environment.harnesses, name] });
     }
     toast(`Added ${name}`);

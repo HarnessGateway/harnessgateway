@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 from harnessgateway.api import files as files_api
 from harnessgateway.api.app import internal_app
 from harnessgateway.domain.sealing import KeySealer, for_the_runner
+from harnessgateway.driver.base import DriverError
 from harnessgateway.errors import Invalid
 from harnessgateway.platform import Platform
 from harnessgateway.runner.runner import Runner
@@ -34,6 +35,11 @@ async def the_api(db: Database, tmp_path: Path, **more: str) -> Platform:
 async def test_the_api_seals_a_turns_secrets_and_only_the_runner_opens_them(platform: Platform, db: Database, tmp_path: Path):
     api = await the_api(db, tmp_path)
     assert platform.turn_sealer.opens and not api.turn_sealer.opens and api.settings.proxy_key is None
+    await the_api(db, tmp_path, HG_DRIVER="docker")            # the API is made no driver, whichever the settings name:
+    made = await platform_on(db, settings_for(URL, tmp_path, HG_PROXY_KEY="", HG_EXTENSIONS=SAMPLE, HG_DRIVER="sample", HG_SECRET_KEY=""))
+    assert made.driver.name == "sample"                        # it needs nothing a driver needs, and can ask nothing of one
+    with pytest.raises(DriverError, match="this process runs no sandbox"):
+        await made.driver.isolation()
     await api.resources.apply(ORG, "providers", "claude", PROVIDER, by=BY)                 # taken by the API, as a caller sends it
     sealed = (await api.resources.get(ORG, "providers", "claude")).sealed["key"]
     assert for_the_runner(sealed) and "sk-real" not in sealed

@@ -13,8 +13,9 @@ export HG_E2E_NAMESPACE="${HG_E2E_NAMESPACE:-hge2e}" HG_E2E_PORT="${HG_E2E_PORT:
 HG_E2E_DIR=$(mktemp -d) && export HG_E2E_DIR
 removed() {
   code=$?
-  [ "$code" = 0 ] || (cd "$HG_E2E_DIR" && docker compose logs --tail 60 serve proxy 2>/dev/null) || true
+  [ "$code" = 0 ] || (cd "$HG_E2E_DIR" && docker compose logs --tail 60 api runner proxy 2>/dev/null) || true
   (cd "$HG_E2E_DIR" && docker compose down --volumes --remove-orphans >/dev/null 2>&1) || true
+  for left in $(docker network ls --filter "label=hg.namespace=$HG_E2E_NAMESPACE" --format '{{.Name}}'); do docker network rm "$left" >/dev/null 2>&1 || true; done
   rm -rf "$HG_E2E_DIR"
   exit "$code"
 }

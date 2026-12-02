@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# The platform image: the program, and the Docker client its driver starts sandboxes with. `serve` and `proxy`
-# both run from it.
+# The platform image: the program, and the Docker client the runner's driver starts sandboxes with. The API, the
+# runner, and the proxy all run from it: what each may hold is said where it is started (the Compose file).
 #
 # The base is Chainguard's Wolfi, pinned by digest: its packages (Python, the Docker client) are rebuilt as fixes
 # land, which is what lets the scan in CI pass, on every change and every week. The Python environment is exactly
@@ -23,7 +23,7 @@ RUN apk add --no-cache python-3.13 uv docker-cli ca-certificates-bundle \
 WORKDIR /
 # What this image is: its own name and tag, which `harnessgateway compose` writes into the Compose file it prints,
 # and the extensions it carries. The core carries none; an edition's image sets both to its own.
-ARG HG_IMAGE=ghcr.io/harnessgateway/harnessgateway:2.0.1
+ARG HG_IMAGE=ghcr.io/harnessgateway/harnessgateway:3.0.0
 ENV PATH=/opt/harnessgateway/bin:/usr/bin:/bin PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     HG_IMAGE=${HG_IMAGE} HG_EXTENSIONS=
 LABEL org.opencontainers.image.title="harnessgateway" \

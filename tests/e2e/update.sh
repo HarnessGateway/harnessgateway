@@ -25,8 +25,8 @@ pass "an installation updated in place keeps its key, its sessions, and their fi
 
 # A later version of the program ran on this database: it has a schema file this version does not.
 docker compose exec -T db psql -q -U hg -d hg -c "INSERT INTO migrations (owner, name) VALUES ('core', '9999_later.sql')"
-docker compose stop serve >/dev/null 2>&1
-if docker compose run --rm -T serve harnessgateway serve </dev/null > refused.log 2>&1; then fail "it started on a database a later version changed"; fi
+docker compose stop api runner >/dev/null 2>&1
+if docker compose run --rm -T runner harnessgateway runner </dev/null > refused.log 2>&1; then fail "it started on a database a later version changed"; fi
 grep -q "changed by a later version than this one (it has core/9999_later.sql)" refused.log || fail "it did not say why it would not start: $(cat refused.log)"
 pass "a version started on a database a later one changed refuses to start, and says so"
 docker compose exec -T db psql -q -U hg -d hg -c "DELETE FROM migrations WHERE name = '9999_later.sql'"

@@ -4,10 +4,10 @@ needs them, and the few things that need more than one of them."""
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from harnessgateway.domain.sealing import KeySealer, Sealer, TurnSealer
-from harnessgateway.driver.base import Driver
+from harnessgateway.driver.base import Driver, DriverError
 from harnessgateway.driver.docker import DockerDriver
 from harnessgateway.errors import Refused
 from harnessgateway.extensions import Extensions
@@ -27,6 +27,18 @@ from harnessgateway.store.snapshots import Snapshots
 from harnessgateway.store.turns import Turns
 from harnessgateway.store.usage import Usage
 from harnessgateway.store.views import Views
+
+
+class NoDriver:
+    """What stands where a driver would in a process that runs no sandbox (the API): it has the name the settings
+    give, for whoever asks what the installation runs on, and nothing else. Whatever is asked of it is refused:
+    such a process is given nothing a driver works with, and none is made for it."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, asked: str) -> Any:
+        raise DriverError(f"this process runs no sandbox, and has no driver to {asked} with: the runner does")
 
 
 @dataclass(frozen=True)
@@ -76,7 +88,10 @@ class Platform:
         if driver is None:
             if settings.driver not in drivers:
                 raise SettingsError(f"HG_DRIVER is one of {', '.join(sorted(drivers))}: {settings.driver!r}")
-            driver = drivers[settings.driver](settings)
+            # Only a process that opens a turn's secrets runs sandboxes: any other is made no driver, so it needs
+            # nothing a driver needs (a socket, a cluster's credentials).
+            runs = turn_sealer.opens
+            driver = drivers[settings.driver](settings) if runs else cast(Driver, NoDriver(settings.driver))
         tell = extensions.on_change
         return cls(settings, extensions, db, driver, sealer, turn_sealer, blobs, Orgs(db), Keys(db, tell),
                    Resources(db, blobs, turn_sealer, tell), Turns(db, turn_sealer, tell), Sessions(db, tell),
