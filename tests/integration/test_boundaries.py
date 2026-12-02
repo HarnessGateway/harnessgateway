@@ -224,3 +224,25 @@ async def test_an_upload_is_refused_as_it_arrives_once_it_is_past_the_largest_fi
         kept = await http.post("/v1/files", files={"file": ("small.txt", b"hello")}, data={"purpose": "user_data"})
         assert kept.status_code == 200 and kept.json()["bytes"] == 5
     assert await platform.db.all(None, "SELECT filename FROM files") == [{"filename": "small.txt"}]
+
+
+async def test_however_many_follow_a_response_they_share_one_connection_to_hear_with(platform: Platform):
+    await ready(platform)
+    platform.driver.hold = True
+    from harnessgateway.api.responses import accept
+    queued = await accept(platform, WHO, {"model": "default/echo/none/none", "input": "hi"})
+    running = asyncio.create_task(Runner(platform, heartbeat_s=0.2).run())
+
+    async def followed() -> str:
+        return [event["type"] async for event in platform.turns.follow(ORG, queued.id)][-1]
+    try:
+        followers = [asyncio.create_task(followed()) for _ in range(150)]      # more than the database has connections for
+        await asyncio.sleep(1.5)
+        open_now = (await platform.db.one(None, "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database()"))["n"]
+        assert open_now < 40, open_now                          # the pool, and one that hears: not one for each follower
+        assert not any(each.done() for each in followers)      # each is still following, and none was refused
+        platform.driver.stopped.set()                           # the sandbox ends: every one of them hears of it
+        assert set(await asyncio.wait_for(asyncio.gather(*followers), 20)) == {"response.completed"}
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)

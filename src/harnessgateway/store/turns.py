@@ -25,6 +25,7 @@ from harnessgateway.ids import new_id
 from harnessgateway.store.db import Connection, Database, Tell, announce
 
 RUNNERS = "hg_runners"                         # the channel runners hear: a turn waits, or one is to be stopped
+EVENTS = "hg_events"                           # the channel followers hear: the id of a turn that has a new event
 WAITING = "waiting"
 STOP = "stop:"
 LOG_MAX = 64 * 1024
@@ -202,7 +203,7 @@ class Turns:
     async def _event(conn: Connection, turn_id: str, event: Mapping[str, Any]) -> None:
         await conn.execute("INSERT INTO events (turn_id, seq, data) VALUES (%s, %s, %s)",
                            [turn_id, event["sequence_number"], Jsonb(dict(event))])
-        await announce(conn, turn_id)
+        await announce(conn, EVENTS, turn_id)
 
     async def add_event(self, turn: Turn, event: Mapping[str, Any]) -> None:
         """Keep one numbered event, and tell whoever is following the turn."""
@@ -211,7 +212,7 @@ class Turns:
 
     async def follow(self, org_id: str, turn_id: str, *, after: int = -1) -> AsyncIterator[dict[str, Any]]:
         """The turn's events after `after`, then each new one as it is written, ending with its last."""
-        async with self._db.listen(turn_id) as listener:
+        async with self._db.listen(EVENTS, only=turn_id) as listener:
             while True:
                 rows = await self._db.all(org_id, (
                     "SELECT e.data FROM events e JOIN turns t ON t.id = e.turn_id "

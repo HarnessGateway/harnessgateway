@@ -1,17 +1,26 @@
 """PostgreSQL: the connection pool, the schema, transactions, and hearing what other processes announce."""
 
+import asyncio
+import contextlib
+import logging
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import psycopg
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from harnessgateway.domain.change import Change
 
+log = logging.getLogger(__name__)
 SCHEMA = Path(__file__).parent / "schema"
+_ASKED_EVERY_S = 0.2                           # how often the one hearing connection turns to a channel newly asked for
+_AGAIN_AFTER_S = 1.0                           # how long it waits before it connects again, when its connection is lost
+_HEARD_WITHIN_S = 5.0                          # how long a new listener waits to be heard for before it goes on unheard
 CORE = "core"                                  # who owns the schema files of this package
 _MIGRATING = 0x6867_6D69_6772                  # an advisory lock: one process changes the schema at a time
 
@@ -29,16 +38,80 @@ async def announce(conn: Connection, channel: str, text: str = "") -> None:
 
 
 class Listener:
-    """A connection that hears what is announced on the channels it listens to."""
+    """What one listener of a channel has still to hear. Two announcements that say the same, one after the other,
+    are heard once: each says only that there is something to look at."""
 
-    def __init__(self, conn: AsyncConnection[Any]) -> None:
-        self._conn = conn
+    def __init__(self, only: str | None) -> None:
+        self.only = only                           # the one text it is told of; None: everything said on its channel
+        self._heard: deque[str] = deque()
+        self._some = asyncio.Event()
+
+    def tell(self, text: str) -> None:
+        if not self._heard or self._heard[-1] != text:
+            self._heard.append(text)
+        self._some.set()
 
     async def next(self, timeout_s: float) -> str | None:
         """The next announcement's text; or None when none comes in time."""
-        async for message in self._conn.notifies(timeout=timeout_s, stop_after=1):
-            return message.payload
-        return None
+        if not self._heard:
+            self._some.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._some.wait(), timeout_s)
+        return self._heard.popleft() if self._heard else None
+
+
+class Hearing:
+    """Everything this process hears, on one connection, however many listen: a caller following a response costs
+    the database nothing but a place in a list here. When the connection is lost it is made again, and every
+    listener is told to look: what was announced meanwhile was not heard."""
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._listeners: dict[str, set[Listener]] = {}
+        self._heard_on: set[str] = set()           # the channels the connection listens to now
+        self._task: asyncio.Task[None] | None = None
+
+    async def add(self, channel: str, listener: Listener) -> None:
+        """Have a listener hear a channel, from when this returns: nothing announced after it is missed. While
+        the database cannot be reached it returns all the same, a little later: a listener that hears nothing
+        looks for itself from time to time."""
+        self._listeners.setdefault(channel, set()).add(listener)
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._hear())
+        for _ in range(int(_HEARD_WITHIN_S / _ASKED_EVERY_S * 4)):
+            if channel in self._heard_on:
+                return
+            await asyncio.sleep(_ASKED_EVERY_S / 4)
+
+    def remove(self, channel: str, listener: Listener) -> None:
+        self._listeners[channel].discard(listener)
+
+    async def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+
+    async def _hear(self) -> None:
+        while True:
+            self._heard_on = set()
+            try:
+                conn = await AsyncConnection.connect(self._url, autocommit=True)
+                try:
+                    while True:
+                        for channel in set(self._listeners) - self._heard_on:
+                            await conn.execute(sql.SQL("LISTEN {}").format(sql.Identifier(channel)))
+                            self._heard_on.add(channel)
+                            for listener in self._listeners[channel]:      # it may have been said while nobody heard
+                                listener.tell("")
+                        async for said in conn.notifies(timeout=_ASKED_EVERY_S):
+                            for listener in self._listeners.get(said.channel, ()):
+                                if listener.only is None or listener.only == said.payload:
+                                    listener.tell(said.payload)
+                finally:
+                    await conn.close()
+            except (psycopg.Error, OSError) as lost:
+                log.warning("the connection that hears announcements was lost, and is made again: %r", lost)
+                await asyncio.sleep(_AGAIN_AFTER_S)
 
 
 class Database:
@@ -46,11 +119,13 @@ class Database:
         self._url = url
         self._pool: AsyncConnectionPool[Connection] = AsyncConnectionPool(
             url, min_size=1, max_size=max_size, open=False, kwargs={"row_factory": dict_row})
+        self._hearing = Hearing(url)
 
     async def open(self) -> None:
         await self._pool.open(wait=True)
 
     async def close(self) -> None:
+        await self._hearing.close()
         await self._pool.close()
 
     @asynccontextmanager
@@ -77,14 +152,15 @@ class Database:
             return (await conn.execute(query, params)).rowcount
 
     @asynccontextmanager
-    async def listen(self, channel: str) -> AsyncIterator[Listener]:
-        """Hear a channel, on a connection of its own for as long as the block lasts."""
-        conn = await AsyncConnection.connect(self._url, autocommit=True)
+    async def listen(self, channel: str, only: str | None = None) -> AsyncIterator[Listener]:
+        """Hear a channel for as long as the block lasts: everything said on it, or with `only` the announcements
+        whose text is that. Every listener of this process shares one connection."""
+        listener = Listener(only)
+        await self._hearing.add(channel, listener)
         try:
-            await conn.execute(sql.SQL("LISTEN {}").format(sql.Identifier(channel)))
-            yield Listener(conn)
+            yield listener
         finally:
-            await conn.close()
+            self._hearing.remove(channel, listener)
 
     async def migrate(self, folders: Sequence[tuple[str, Path]] = ((CORE, SCHEMA),)) -> list[str]:
         """Apply every schema file not yet applied: each owner's folder in the order given, its files by name. All
