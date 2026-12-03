@@ -1,0 +1,117 @@
+# HarnessGateway on one host with Docker: a database, the API, the runner, and the egress proxy. Its values come
+# from the .env file beside it, which `harnessgateway secrets` writes once.
+#
+# Each part is given what its work needs, and nothing else. The API is what callers reach: it has no socket that
+# starts a sandbox, no folder a sandbox is given, and no key that opens a turn's secret. The runner faces nothing
+# outside: it starts sandboxes as sibling containers through the Docker socket, each given a few folders of the
+# data volume and a network of its own, and it alone opens secrets. The proxy is the only thing a sandbox reaches.
+# Everything is named after HG_NAMESPACE, so two installations can share one host.
+name: ${HG_NAMESPACE:-hg}
+
+x-platform: &platform
+  image: ${HG_IMAGE:-harnessgateway:dev}
+  restart: unless-stopped
+
+x-confined: &confined                                  # no privilege to use, and nothing of its own to write to
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hg
+      POSTGRES_PASSWORD: ${HG_DB_PASSWORD:?}
+      POSTGRES_DB: hg
+    volumes:
+      - db:/var/lib/postgresql
+    networks: [control]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hg -d hg"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  runner:
+    <<: *platform
+    command: ["harnessgateway", "runner"]
+    env_file: .env                                     # everything in it: an edition's settings reach it unnamed here
+    environment:
+      HG_DATABASE_URL: postgresql://hg:${HG_DB_PASSWORD:?}@db:5432/hg
+      HG_NAMESPACE: ${HG_NAMESPACE:-hg}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock      # how it starts sandboxes, and measures them
+      - data:/data
+    mem_limit: ${HG_RUNNER_MEMORY:-4g}                 # what it may hold is its own to run out of, not the host's
+    networks: [control]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:                                       # ready: it reaches its database and what runs its sandboxes
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz')"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  api:
+    <<: [*platform, *confined]
+    command: ["harnessgateway", "api"]
+    env_file: .env
+    environment:
+      HG_DATABASE_URL: postgresql://hg:${HG_DB_PASSWORD:?}@db:5432/hg
+      HG_NAMESPACE: ${HG_NAMESPACE:-hg}
+      HG_PORT: "8000"                                  # in its container; HG_PORT in .env is the host's, below
+      HG_PROXY_KEY: ""                                 # the runner's and the proxy's: with it a turn's secrets open,
+      TMPDIR: /data/blobs/.incoming                    # so the API is never given it. An upload arrives on the volume
+    volumes:
+      - type: volume                                   # the blob store, and nothing else of the data volume: no
+        source: data                                   # folder a sandbox is given
+        target: /data/blobs
+        volume:
+          subpath: blobs
+    mem_limit: ${HG_API_MEMORY:-2g}
+    ports:
+      - "${HG_BIND:-127.0.0.1}:${HG_PORT:-8000}:8000"
+    networks: [control]
+    depends_on:
+      runner:
+        condition: service_healthy                     # the runner makes what the API seals with, and the blob store
+    healthcheck:                                       # ready: it reaches its database, and a runner has started
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  proxy:
+    <<: [*platform, *confined]
+    command: ["harnessgateway", "proxy"]
+    user: "10000:10000"
+    environment:                                       # its own three settings: never the database, never a sealing key
+      HG_PROXY_KEY: ${HG_PROXY_KEY:?}
+      HG_PRIVATE_HOSTS: ${HG_PRIVATE_HOSTS:-}
+      HG_LOG_LEVEL: ${HG_LOG_LEVEL:-info}
+    tmpfs: [/tmp]                                      # where a certificate is written for the moment it is loaded
+    mem_limit: ${HG_PROXY_MEMORY:-1g}
+    networks:
+      control:
+      sandbox:
+        aliases: [egress]                              # the name the runner finds it by, to put it on each sandbox's network
+    depends_on:
+      runner:
+        condition: service_healthy
+
+networks:
+  control:
+    name: ${HG_NAMESPACE:-hg}-control
+  sandbox:
+    name: ${HG_NAMESPACE:-hg}-sandbox
+    internal: true                                     # where the proxy is found. A sandbox is never on it: each has
+                                                       # an internal network of its own, with the proxy and nothing else
+
+volumes:
+  db:
+    name: ${HG_NAMESPACE:-hg}-db
+  data:
+    name: ${HG_NAMESPACE:-hg}-data
