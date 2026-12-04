@@ -3,12 +3,18 @@ its admin. A user signs in with those and holds a login; a program holds an API 
 belongs to and stops when that identity does. A password is never kept, shown, or guessable at speed."""
 
 import io
+import os
+from pathlib import Path
+
+import pytest
 
 from harnessgateway import serve
 from harnessgateway.domain import identity
+from harnessgateway.errors import Conflict
 from harnessgateway.platform import Platform
-from harnessgateway.testing import public
-from tests.integration.conftest import ADMIN, ORG
+from harnessgateway.store.db import Database
+from harnessgateway.testing import platform_on, public, settings_for
+from tests.integration.conftest import ADMIN, ORG, SAMPLE
 
 NAME, PASSWORD = "ada", "correct horse battery"
 
@@ -175,3 +181,46 @@ async def test_a_password_is_reset_on_the_host_when_it_is_lost(fresh: Platform, 
             assert why in str(refused)
         else:
             raise AssertionError("it was not refused")
+
+
+async def test_an_organization_never_loses_its_last_admin(platform: Platform):
+    """Whatever else is allowed, the one who can undo everything else is kept: demoted, made inactive, or removed,
+    the last active admin is refused, and nothing of the attempt is kept."""
+    for attempt in ({"role": "member"}, {"active": False}):
+        with pytest.raises(Conflict, match="keeps an admin"):
+            async with platform.db.tx(ORG) as conn:
+                await platform.identities.change(conn, ORG, ADMIN, by=ADMIN, **attempt)
+    with pytest.raises(Conflict, match="keeps an admin"):
+        async with platform.db.tx(ORG) as conn:
+            await platform.remove_identity(conn, ORG, ADMIN, by=ADMIN)
+    async with platform.db.tx(ORG) as conn:
+        kept = await platform.identities.get(conn, ORG, ADMIN)
+        assert (kept.role, kept.active) == ("admin", True)
+        second = await platform.identities.create(conn, ORG, kind=identity.USER, name="second", role="admin", by=ADMIN)
+        account = await platform.identities.create(conn, ORG, kind=identity.SERVICE_ACCOUNT, name="robot", role="admin", by=ADMIN)
+    async with platform.db.tx(ORG) as conn:                                # with another admin there, the first may go
+        await platform.identities.change(conn, ORG, ADMIN, by=second.id, role="member")
+    with pytest.raises(Conflict, match="keeps an admin"):                  # a service account signs in nowhere: it is
+        async with platform.db.tx(ORG) as conn:                            # no way back in, and does not count
+            await platform.remove_identity(conn, ORG, second.id, by=ADMIN)
+    async with platform.db.tx(ORG) as conn:
+        await platform.remove_identity(conn, ORG, account.id, by=second.id)
+
+
+async def test_signing_in_and_out_are_told_as_changes_and_never_with_a_token(db: Database, tmp_path: Path):
+    """An edition's audit log says who signed in, and when: so both are told, inside their transactions."""
+    platform = await platform_on(db, settings_for(os.environ["HG_TEST_DATABASE_URL"], tmp_path, HG_EXTENSIONS=SAMPLE,
+                                                  HG_BLOBS="memory://anywhere"))
+    first = await set_up(platform)
+    who = first["identity"]["id"]
+    async with public(platform) as http:
+        again = (await http.post("/v1/login", json={"name": NAME, "password": PASSWORD})).json()
+        assert (await http.post("/v1/login", json={"name": NAME, "password": "wrong, and no change"})).status_code == 401
+    async with public(platform, again["token"]) as mine:
+        assert (await mine.delete("/v1/login")).status_code == 200
+    rows = await platform.db.all(None, "SELECT name, target, by FROM sample_audit ORDER BY id")
+    assert [(row["name"], row["target"], row["by"]) for row in rows] == [
+        ("identities.created", who, "setup"), ("identities.signed_in", who, who), ("identities.signed_in", who, who),
+        ("identities.signed_out", who, who)]
+    everything = str(await platform.db.all(None, "SELECT * FROM sample_audit"))
+    assert first["token"] not in everything and again["token"] not in everything and PASSWORD not in everything

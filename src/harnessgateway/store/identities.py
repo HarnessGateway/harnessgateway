@@ -104,8 +104,9 @@ class Identities:
             fields["name"] = identity.check_name(fields["name"])
         if "email" in fields:
             fields["email"] = identity.check_email(fields["email"])
-        await self.get(conn, org_id, identity_id)
         if fields:
+            await self._one_at_a_time(conn, org_id)
+            before = await self.get(conn, org_id, identity_id)
             try:
                 async with conn.transaction():
                     await conn.execute(
@@ -113,6 +114,7 @@ class Identities:
                         "AND id = %s", [*fields.values(), org_id, identity_id])
             except errors.UniqueViolation:
                 raise Conflict(f"there is already an identity named {fields['name']!r}", param="name") from None
+            await self._keeps_an_admin(conn, before)
             if fields.get("active") is False:
                 await conn.execute("DELETE FROM logins WHERE identity = %s", [identity_id])
             await self._tell(conn, Change("identities.changed", org_id, by, identity_id, dict(fields)))
@@ -133,10 +135,31 @@ class Identities:
     async def remove(self, conn: Connection, org_id: str, identity_id: str, *, by: str) -> None:
         """Remove an identity, and its logins with it. Its keys are the caller's to revoke in the same transaction
         (`Platform.remove_identity` does both)."""
-        gone = await conn.execute("DELETE FROM identities WHERE org_id = %s AND id = %s", [org_id, identity_id])
-        if gone.rowcount == 0:
-            raise NotFound(f"there is no identity {identity_id}")
+        await self._one_at_a_time(conn, org_id)
+        before = await self.get(conn, org_id, identity_id)
+        await conn.execute("DELETE FROM identities WHERE org_id = %s AND id = %s", [org_id, identity_id])
+        await self._keeps_an_admin(conn, before)
         await self._tell(conn, Change("identities.deleted", org_id, by, identity_id))
+
+    @staticmethod
+    async def _one_at_a_time(conn: Connection, org_id: str) -> None:
+        """Hold the organization for the rest of the transaction: two changes of who its admins are, made at once,
+        are made one after the other, so neither is checked against what the other is about to undo."""
+        await conn.execute("SELECT id FROM orgs WHERE id = %s FOR UPDATE", [org_id])
+
+    @staticmethod
+    async def _keeps_an_admin(conn: Connection, before: Identity) -> None:
+        """Refuse a change to an admin that leaves their organization with no user who is an active admin: the one
+        who can undo everything else is never the one removed. A service account signs in nowhere, and is no way
+        back in. `before` is the identity as it was. Raising undoes the change, with its transaction."""
+        if not (before.kind == identity.USER and before.role == identity.ADMIN and before.active):
+            return
+        left = await (await conn.execute(
+            "SELECT 1 FROM identities WHERE org_id = %s AND kind = %s AND role = %s AND active LIMIT 1",
+            [before.org_id, identity.USER, identity.ADMIN])).fetchone()
+        if left is None:
+            raise Conflict("an organization keeps an admin: this is its last active one. Make someone else an admin "
+                           "first")
 
     async def named(self, name: str) -> Identity | None:
         """The one active user of this name in the installation; None when there is none, or more than one."""
@@ -174,15 +197,19 @@ class Identities:
 
 
 class Logins:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, tell: Tell) -> None:
         self._db = db
+        self._tell = tell
 
     async def begin(self, conn: Connection, org_id: str, identity_id: str) -> tuple[str, datetime]:
-        """Begin a login for a user. Its token, which is never available again, and when it ends."""
+        """Begin a login for a user, however they proved who they are: a password, or an edition's own way. Its
+        token, which is never available again, and when it ends. It is told as a change: who signed in, and never
+        with what."""
         token = identity.LOGIN + secrets.token_urlsafe(32)
         ends = datetime.now(UTC) + timedelta(seconds=identity.LOGIN_LASTS_S)
         await conn.execute("INSERT INTO logins (token_hash, org_id, identity, expires_at) VALUES (%s, %s, %s, %s)",
                            [fingerprint(token), org_id, identity_id, ends])
+        await self._tell(conn, Change("identities.signed_in", org_id, identity_id, identity_id))
         return token, ends
 
     async def who(self, token: str) -> Principal | None:
@@ -197,8 +224,12 @@ class Logins:
 
     async def end(self, conn: Connection, token: str) -> bool:
         """End a login. Whether there was one."""
-        ended = await conn.execute("DELETE FROM logins WHERE token_hash = %s", [fingerprint(token)])
-        return ended.rowcount > 0
+        ended = await (await conn.execute("DELETE FROM logins WHERE token_hash = %s RETURNING org_id, identity",
+                                          [fingerprint(token)])).fetchone()
+        if ended is not None:
+            await self._tell(conn, Change("identities.signed_out", ended["org_id"], ended["identity"],
+                                          ended["identity"]))
+        return ended is not None
 
     async def expire(self) -> None:
         """Forget the logins that have ended."""

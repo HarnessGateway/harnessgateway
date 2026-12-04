@@ -97,7 +97,7 @@ class Platform:
             driver = drivers[settings.driver](settings) if runs else cast(Driver, NoDriver(settings.driver))
         tell = extensions.on_change
         return cls(settings, extensions, db, driver, sealer, turn_sealer, blobs, Orgs(db), Identities(db, tell),
-                   Logins(db), Keys(db, tell),
+                   Logins(db, tell), Keys(db, tell),
                    Resources(db, blobs, turn_sealer, tell), Turns(db, turn_sealer, tell), Sessions(db, tell),
                    Snapshots(db, blobs), Files(db, blobs, tell), Usage(db), Grants(db, turn_sealer), Once(db),
                    Rounds(db), Views(db))
