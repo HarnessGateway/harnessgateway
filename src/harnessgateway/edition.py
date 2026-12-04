@@ -37,19 +37,21 @@ from harnessgateway.driver.docker import FOLDERS, Lines
 from harnessgateway.driver.folders import LocalFolders
 from harnessgateway.errors import Conflict, Forbidden, Invalid, NotFound, Refused, Throttled, TooLarge, Unauthorized
 from harnessgateway.extensions import Extension
-from harnessgateway.ids import check_name, fingerprint, ulid
+from harnessgateway.ids import DEFAULT_ORG, check_name, fingerprint, ulid
 from harnessgateway.platform import Platform
 from harnessgateway.settings import Settings, SettingsError
 from harnessgateway.store.blobs import BlobMissing, BlobStore
 from harnessgateway.store.db import Connection, Database
 from harnessgateway.store.identities import Identity
+from harnessgateway.store.orgs import Org
 
 __all__ = [
-    "BODY_MAX", "FOLDERS", "HOST", "PLATFORM", "Api", "BlobMissing", "BlobStore", "Change", "ChunkStore", "Conflict",
-    "Connection", "Database", "Driver", "DriverError", "EgressPolicy", "Extension", "Forbidden", "Held", "HostEntry",
-    "Identity", "Invalid", "KeySealer", "Lines", "LocalFolders", "Manifest", "Measured", "Mount", "NotFound", "On",
-    "OnLine", "Passed", "Platform", "Principal", "Refused", "SandboxExit", "SandboxPlan", "Sealer", "Settings",
-    "SettingsError", "Throttled", "TooLarge", "Unauthorized", "__version__", "answered", "calling", "check_name",
-    "entries", "fingerprint", "give", "given", "identity", "is_forbidden_address", "limit_of", "listing", "login_of",
-    "make_key", "may", "page_of", "parse_object", "permission", "permit", "read_body", "refused", "ulid",
+    "BODY_MAX", "DEFAULT_ORG", "FOLDERS", "HOST", "PLATFORM", "Api", "BlobMissing", "BlobStore", "Change",
+    "ChunkStore", "Conflict", "Connection", "Database", "Driver", "DriverError", "EgressPolicy", "Extension",
+    "Forbidden", "Held", "HostEntry", "Identity", "Invalid", "KeySealer", "Lines", "LocalFolders", "Manifest",
+    "Measured", "Mount", "NotFound", "On", "OnLine", "Org", "Passed", "Platform", "Principal", "Refused",
+    "SandboxExit", "SandboxPlan", "Sealer", "Settings", "SettingsError", "Throttled", "TooLarge", "Unauthorized",
+    "__version__", "answered", "calling", "check_name", "entries", "fingerprint", "give", "given", "identity",
+    "is_forbidden_address", "limit_of", "listing", "login_of", "make_key", "may", "page_of", "parse_object",
+    "permission", "permit", "read_body", "refused", "ulid",
 ]

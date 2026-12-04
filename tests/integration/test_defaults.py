@@ -48,3 +48,23 @@ async def test_a_new_organization_is_given_what_it_starts_with_once_and_it_is_it
     assert await fresh.resources.all(ORG, "environments") == []                  # an environment is given once
     assert await fresh.orgs.all() == [ORG]
     assert await defaults.given(fresh, "org_nowhere", by=PLATFORM) is False      # and nothing is given to what is not there
+
+
+async def test_an_organization_is_read_and_renamed_and_one_that_is_not_there_is_none(fresh: Platform):
+    found = await fresh.orgs.get(ORG)
+    assert found is not None and (found.id, found.name) == (ORG, "Organization") and found.created_at is not None
+    assert await fresh.orgs.get("org_nowhere") is None
+    await fresh.orgs.ensure("org_other", "Another")
+    await fresh.orgs.ensure("org_other", "Not this")                       # there already: left as it is
+    assert [each.name for each in await fresh.orgs.every()] == ["Organization", "Another"]
+    async with fresh.db.tx("org_other") as conn:
+        await fresh.orgs.rename(conn, "org_other", "  Renamed  ")
+    assert (await fresh.orgs.get("org_other")).name == "Renamed"
+    for wrong in ("", "   ", "x" * 201, 7):
+        try:
+            async with fresh.db.tx("org_other") as conn:
+                await fresh.orgs.rename(conn, "org_other", wrong)
+        except Exception as refused:
+            assert getattr(refused, "param", None) == "name"
+        else:
+            raise AssertionError(f"{wrong!r} was taken as a name")
