@@ -1,11 +1,12 @@
 """The command line: `api` (what callers reach), `runner` (what runs turns), `proxy` (the egress proxy), `password`
-(a user's lost password, reset on the host), and what installs a released image: `compose` (how it is started) and
-`secrets` (a new installation's settings)."""
+(a user's lost password, reset on the host), `check` (a harness package, run once against the contract), and what
+installs a released image: `compose` (how it is started) and `secrets` (a new installation's settings)."""
 
 import argparse
 import asyncio
 import base64
 import io
+import json
 import logging
 import os
 import secrets
@@ -54,6 +55,10 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("compose", help="print the Compose file this version is run with")
     commands.add_parser("secrets", help="print a new installation's .env: run once, and keep what it prints")
     commands.add_parser("schema", help="write the Responses schemas the pinned OpenAI SDK gives, into the contract")
+    kit = commands.add_parser("check", help="run a harness package once, here, and say whether it keeps the contract")
+    kit.add_argument("folder", help="the package's folder: it holds install and run")
+    kit.add_argument("--request", help="a Responses request as a JSON file; without it, one that says hello")
+    kit.add_argument("--model", default="check/package/none/none", help="the model line the request names")
     args = parser.parse_args(argv)
     logging.basicConfig(level=os.environ.get("HG_LOG_LEVEL", "info").upper(),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -71,6 +76,18 @@ def main(argv: list[str] | None = None) -> int:
             changed = schema.write(shipped.contract())
             print(f"{schema.SDK}: " + (f"wrote {', '.join(changed)}" if changed else "the schemas are up to date"))
             return 0
+        if args.command == "check":                # nothing of an installation is read: a package, and this machine
+            from harnessgateway.conformance import check
+            request = {"model": args.model, "input": "hello"}
+            if args.request:
+                request = json.loads(Path(args.request).read_text())
+            given = {name: value for name, value in os.environ.items()
+                     if name.startswith("HG_PROVIDER") or name == "HG_MODEL"}
+            findings = check(Path(args.folder), request, given)
+            for finding in findings:
+                detail = f": {finding.detail}" if finding.detail else ""
+                print(("PASS  " if finding.ok else "FAIL  ") + finding.what + detail)
+            return 0 if all(finding.ok for finding in findings) else 1
         if args.command == "proxy":                # imported where it runs: the proxy never loads the platform
             from harnessgateway.proxy.control import run_proxy
             asyncio.run(run_proxy(ProxySettings.from_env(os.environ)))
