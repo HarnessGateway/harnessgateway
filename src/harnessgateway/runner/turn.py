@@ -32,6 +32,7 @@ from harnessgateway.runner.installer import Installer, InstallFailed
 from harnessgateway.store.blobs import BlobMissing
 from harnessgateway.store.snapshots import Snapshot
 from harnessgateway.store.turns import Turn
+from harnessgateway.store.usage import TURN
 
 log = logging.getLogger(__name__)
 
@@ -201,13 +202,17 @@ class TurnRunner:
                                whose="the session's folders", disk_mb=environment.disk_mb,
                                timeout_s=environment.timeout_s, stop=stop, on_stdout=on_stdout, on_stderr=on_stderr,
                                note=record.add)
-        await platform.usage.add(turn.org_id, by=turn.principal, key=turn.key_id, **asdict(result.measured))
+        seconds = time.monotonic() - began
+        if result.started:                         # counted once, under the turn's own id: it runs once
+            await platform.usage.ran(turn.org_id, turn.id, kind=TURN, by=turn.principal, key=turn.key_id,
+                                     environment=turn.environment, cpus=environment.cpus,
+                                     memory_mb=environment.memory_mb, seconds=seconds, measured=result.measured)
         if not result.started:
             record.add(f"the sandbox could not be started: {result.error}")
         # The startup script failed when the sandbox says so and the harness, which would have followed, said nothing.
         startup_failed = bool(environment.scripts.startup and result.exit_code == contract.STARTUP_FAILED
                               and output.terminal is None and output.events == 0)
-        used = {"seconds": round(time.monotonic() - began, 3), "cpus": environment.cpus,
+        used = {"seconds": round(seconds, 3), "cpus": environment.cpus,
                 "memory_mb": environment.memory_mb, **asdict(result.measured)} if result.started else None
         return Observed(stopped=stop.reason, started=result.started, out_of_memory=result.out_of_memory,
                         startup_failed=startup_failed, exit_code=result.exit_code,

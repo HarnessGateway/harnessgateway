@@ -28,7 +28,7 @@ SESSION_READ, SESSION_WRITE, SESSION_DELETE = "sessions.read", "sessions.write",
 # What a caller makes is theirs: a session with its responses and its files, an uploaded file, a key. Doing any of
 # these to one that someone else made is the same action on everyone's.
 OWNED = (SESSION_READ, SESSION_WRITE, SESSION_DELETE, "responses.read", "responses.write", "responses.delete",
-         "containers.read", "containers.delete", "files.read", "files.delete", "keys.read", "keys.delete")
+         "containers.read", "containers.delete", "files.read", "files.delete", "keys.read", "keys.delete", "usage.read")
 # What is asked beside the action a route names: changing a session (continuing one is a response, so no route
 # names it), opening a provider, an environment, or a harness (the route that lists them asks only to use them), and
 # each action on what is someone else's.

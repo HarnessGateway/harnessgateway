@@ -1,8 +1,8 @@
 """Permissions. Every route names what it does as an action: `noun.verb`, where the verb is `use`, `read`, `write`,
 or `delete` (`responses.write`, `providers.use`, `keys.delete`). To use a provider, an environment, or a harness is
-to name it in a model line and see that it is there; to read one is to open what it holds.
-What a caller makes is theirs (a session, a key, an
-uploaded file), and reaching someone else's is the same action with the scope `:all` (`sessions.read:all`).
+to name it in a model line and see that it is there; to read one is to open what it holds. What a caller makes is
+theirs (a session, a key, an uploaded file), and reaching someone else's is the same action with the scope `:all`
+(`sessions.read:all`).
 
 A pattern is an action in which the noun or the verb may be `*`. An API key's scopes are patterns, and so is what
 an edition's role allows: this is the one rule of what a pattern allows, and of what is no wider than something

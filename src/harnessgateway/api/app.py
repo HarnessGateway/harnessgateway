@@ -5,7 +5,6 @@ installation's own network, and which the runner serves: it is where a turn's se
 import hmac
 import json
 import logging
-from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -108,20 +107,14 @@ def internal_app(platform: Platform) -> Starlette:
             raise Invalid("what passed is `connections`, each one whole, and `lost`, each an organization's "
                           "bytes") from None
         whose = await platform.turns.senders([each.subject_id for each in connections])
-        nobody: tuple[str, str | None] = ("", None)            # an install's bytes, and those of connections not told
-        counted: list[tuple[tuple[str, str, str | None], int, int]] = [
-            ((org_id, *nobody), out, back) for org_id, out, back in lost]
-        counted += [((each.org_id, *whose.get(each.subject_id, nobody)), each.sent, each.received)       # a turn's are
-                    for each in connections]                                                             # its sender's
-        sent: Counter[tuple[str, str, str | None]] = Counter()
-        received: Counter[tuple[str, str, str | None]] = Counter()
-        for used_by, out, back in counted:
-            sent[used_by] += out
-            received[used_by] += back
-        for used_by in sent.keys() | received.keys():
-            if sent[used_by] or received[used_by]:
-                await platform.usage.add(used_by[0], by=used_by[1], key=used_by[2], network_out_bytes=sent[used_by],
-                                         network_in_bytes=received[used_by])
+        for each in connections:                   # a turn's bytes are its sender's; an install's are nobody's here
+            by, key = whose.get(each.subject_id, ("", None))
+            if each.sent or each.received:
+                await platform.usage.passed(each.org_id, each.subject_id, by=by, key=key, sent=each.sent,
+                                            received=each.received)
+        for org_id, out, back in lost:             # and those of connections it could no longer tell one by one
+            if out or back:
+                await platform.usage.passed(org_id, None, by="", key=None, sent=out, received=back)
         for each in connections:
             about = each.to_json()
             await platform.announce("egress.connection", about.pop("org_id"), **about)

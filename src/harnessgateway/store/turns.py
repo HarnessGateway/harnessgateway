@@ -252,6 +252,10 @@ class Turns:
                                          [turn_id])).fetchone()
         assert last is not None
         await self._event(conn, turn.id, envelope_event(turn.response(), last["seq"] + 1))
+        await conn.execute(                        # what it keeps: the request, the output, the log, and its events
+            "UPDATE turns SET bytes = COALESCE(pg_column_size(request), 0) + pg_column_size(output) + "
+            "octet_length(log) + (SELECT COALESCE(sum(pg_column_size(data)), 0) FROM events WHERE turn_id = turns.id) "
+            "WHERE id = %s", [turn_id])
         await conn.execute("UPDATE sessions SET last_active_at = now() WHERE id = %s", [turn.session_id])
         return turn
 
@@ -284,8 +288,8 @@ class Turns:
                 raise NotFound(f"there is no response {turn_id}")
             if row["status"] not in FINAL:
                 raise Conflict(f"response {turn_id} is {row['status']}: cancel it before deleting it")
-            await conn.execute("UPDATE turns SET deleted_at = now(), request = NULL, output = '[]', log = '' "
-                               "WHERE id = %s", [turn_id])
+            await conn.execute("UPDATE turns SET deleted_at = now(), request = NULL, output = '[]', log = '', "
+                               "bytes = 0 WHERE id = %s", [turn_id])
             await conn.execute("DELETE FROM events WHERE turn_id = %s", [turn_id])
             if by is not None:
                 await self._tell(conn, Change("responses.deleted", org_id, by, turn_id))

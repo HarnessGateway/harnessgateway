@@ -1,7 +1,7 @@
 """Installing a harness package for an environment's image: once for each package and image, whichever environment
 or turn asks first, in whichever process."""
 
-from dataclasses import asdict
+import time
 
 from harnessgateway.domain.contract import INSTALL_TIMEOUT_S
 from harnessgateway.domain.egress import Policy
@@ -13,6 +13,7 @@ from harnessgateway.errors import Refused
 from harnessgateway.ids import new_token
 from harnessgateway.platform import Platform
 from harnessgateway.runner.guard import Record, Stop, guarded
+from harnessgateway.store.usage import INSTALL
 
 
 class InstallFailed(Exception):
@@ -32,19 +33,20 @@ class Installer:
             if install.ready:
                 return install.id
             try:                                   # what goes wrong is recorded here, and raised once it is kept
-                log = await self._attempt(org_id, install.id, resolved, image_id, by, key)
+                log, held = await self._attempt(org_id, install.id, resolved, image_id, by, key)
             except (InstallFailed, DriverError, Refused) as error:
                 failure = str(error)
                 await platform.driver.remove(install_folder(org_id, install.id))
             finally:
                 await platform.grants.end(install.id)
-            await install.end(ready=not failure, log=failure or log)
+            await install.end(ready=not failure, log=failure or log, held=0 if failure else held)
         if failure:
             raise InstallFailed(failure)
         return install.id
 
     async def _attempt(self, org_id: str, install_id: str, resolved: Resolved, image_id: str, by: str,
-                       key: str | None) -> str:
+                       key: str | None) -> tuple[str, int]:
+        """Run the install once. Its log, and the bytes it left in the harness's folder."""
         platform, environment = self._platform, resolved.environment
         package = read_archive(await platform.resources.package(org_id, resolved.harness.digest))
         folders = {"harness": install_folder(org_id, install_id), "tmp": install_scratch(org_id, install_id)}
@@ -61,6 +63,7 @@ class Installer:
         async def keep(line: str) -> None:
             record.add(line)
 
+        began = time.monotonic()
         try:
             result = await guarded(platform.driver, plan, folders=folders, whose="the install's folders",
                                    disk_mb=environment.disk_mb, timeout_s=INSTALL_TIMEOUT_S, stop=stop,
@@ -68,7 +71,11 @@ class Installer:
         finally:
             await platform.driver.remove(folders["tmp"])
         log = record.text()
-        await platform.usage.add(org_id, by=by, key=key, **asdict(result.measured))
+        if result.started:                         # each attempt is a sandbox that ran: whose turn asked for it pays
+            await platform.usage.ran(org_id, install_id, kind=INSTALL, by=by, key=key,
+                                     environment=resolved.line.environment, cpus=environment.cpus,
+                                     memory_mb=environment.memory_mb, seconds=time.monotonic() - began,
+                                     measured=result.measured)
         if stop.reason == "timed_out":
             raise InstallFailed(f"{log}\ninstall did not finish in {INSTALL_TIMEOUT_S} seconds".strip())
         if stop.reason == "out_of_disk":
@@ -77,4 +84,4 @@ class Installer:
             raise InstallFailed(f"{log}\nthe install could not be started: {result.error}".strip())
         if result.exit_code != 0:
             raise InstallFailed(f"{log}\ninstall exited with code {result.exit_code}".strip())
-        return log
+        return log, (await platform.driver.measure({"harness": folders["harness"]})).bytes

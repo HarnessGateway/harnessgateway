@@ -18,7 +18,7 @@ async def housekeep(platform: Platform, *, elapsed_s: float) -> None:
     then the folders of idle sessions (their snapshots hold everything), turns that were not to be stored, the
     folders of sessions that are gone, the installs of packages no harness is made from, chunks no snapshot
     names, links that are past their time, and grants a dead process left. Last, each extension's own housekeeping."""
-    await platform.usage.add_stored(elapsed_s)
+    await platform.usage.stored(elapsed_s)
     for folder in await platform.sessions.idle(for_s=platform.settings.idle_s):
         await platform.driver.remove(folder)
     for org_id, turn_id in await platform.turns.unstored(final_for_s=UNSTORED_AFTER_S):

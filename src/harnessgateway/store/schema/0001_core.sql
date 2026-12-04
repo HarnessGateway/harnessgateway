@@ -84,6 +84,7 @@ CREATE TABLE installs (
     image_id    text NOT NULL,
     status      text NOT NULL CHECK (status IN ('pending', 'ready', 'failed')),
     log         text NOT NULL DEFAULT '',
+    bytes       bigint NOT NULL DEFAULT 0,      -- what it installed holds on the data volume
     updated_at  timestamptz NOT NULL DEFAULT now(),
     UNIQUE (org_id, digest, image_id)
 );
@@ -164,6 +165,7 @@ CREATE TABLE turns (
     runner_id          text,
     heartbeat_at       timestamptz,
     log                text NOT NULL DEFAULT '',
+    bytes              bigint NOT NULL DEFAULT 0,      -- what its request, output, events, and log hold, once it ended
     created_at         timestamptz NOT NULL DEFAULT now(),
     started_at         timestamptz,
     completed_at       timestamptz,
@@ -202,21 +204,43 @@ CREATE TABLE snapshots (
 );
 CREATE INDEX snapshots_session ON snapshots (org_id, session_id);
 
--- What an organization used, a row a day for each who and key: its lifetime is their sum, and any period a range
--- of them. Processor
--- time and memory are its sandboxes', as their driver measured them; the bytes are those through the egress
--- proxy; storage is what it held in the blob store, times how long.
-CREATE TABLE usage (
+-- Usage: what the platform's own work costs to run, kept raw and never priced.
+--
+-- Work is one row for each sandbox that ran, under the id of the turn or the install it ran for: what it reserved
+-- (processors and memory are held for as long as a sandbox exists, used or not), for how long, what it used as its
+-- driver measured it, and the bytes it sent and received through the egress proxy. A turn runs once, so its row is
+-- written once; an install that is tried again is a sandbox each time. `kind` is network for bytes the proxy could
+-- no longer tell by sandbox. A row outlives the turn and the session it was for.
+CREATE TABLE work (
+    id                   text PRIMARY KEY,
+    org_id               text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
+    kind                 text NOT NULL CHECK (kind IN ('turn', 'install', 'network')),
+    day                  date NOT NULL,                  -- in UTC: when it was first counted
+    subject              text NOT NULL DEFAULT '',       -- whose work it was, and the API key they came with: '' where
+    key_id               text NOT NULL DEFAULT '',       -- it is nobody's in particular
+    environment          text NOT NULL DEFAULT '',
+    runs                 integer NOT NULL DEFAULT 0 CHECK (runs >= 0),         -- sandboxes that ran under this id
+    cpus                 double precision NOT NULL DEFAULT 0 CHECK (cpus >= 0),               -- reserved
+    memory_mb            integer NOT NULL DEFAULT 0 CHECK (memory_mb >= 0),                   -- reserved
+    seconds              double precision NOT NULL DEFAULT 0 CHECK (seconds >= 0),            -- that a sandbox existed
+    cpu_seconds          double precision NOT NULL DEFAULT 0 CHECK (cpu_seconds >= 0),        -- used
+    memory_byte_seconds  double precision NOT NULL DEFAULT 0 CHECK (memory_byte_seconds >= 0),  -- used
+    network_in_bytes     bigint NOT NULL DEFAULT 0 CHECK (network_in_bytes >= 0),
+    network_out_bytes    bigint NOT NULL DEFAULT 0 CHECK (network_out_bytes >= 0)
+);
+CREATE INDEX work_day ON work (org_id, day);
+
+-- Storage is what an organization keeps, times how long, a row a day, by kind: the state of its sessions (the
+-- chunks its snapshots are made of), uploaded files, packages (their archives and what each installed), and
+-- records (requests, responses, events, and logs).
+CREATE TABLE storage (
     org_id                text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
     day                   date NOT NULL,
-    subject               text NOT NULL DEFAULT '',     -- whose use it was, and the API key they came with: '' where it
-    key_id                text NOT NULL DEFAULT '',     -- is nobody's in particular (what is stored, a shared install)
-    cpu_seconds           double precision NOT NULL DEFAULT 0,
-    memory_byte_seconds   double precision NOT NULL DEFAULT 0,
-    network_in_bytes      bigint NOT NULL DEFAULT 0,
-    network_out_bytes     bigint NOT NULL DEFAULT 0,
-    storage_byte_seconds  double precision NOT NULL DEFAULT 0,
-    PRIMARY KEY (org_id, day, subject, key_id)
+    state_byte_seconds    double precision NOT NULL DEFAULT 0 CHECK (state_byte_seconds >= 0),
+    file_byte_seconds     double precision NOT NULL DEFAULT 0 CHECK (file_byte_seconds >= 0),
+    package_byte_seconds  double precision NOT NULL DEFAULT 0 CHECK (package_byte_seconds >= 0),
+    record_byte_seconds   double precision NOT NULL DEFAULT 0 CHECK (record_byte_seconds >= 0),
+    PRIMARY KEY (org_id, day)
 );
 
 -- What one running sandbox (a turn's, or an install's) may reach, for as long as it runs. The policy is sealed:

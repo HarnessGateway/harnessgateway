@@ -10,6 +10,7 @@ from harnessgateway.api.http import Api, listing, make_key, may, parse_object, p
 from harnessgateway.domain.permission import On, everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.errors import Invalid
+from harnessgateway.store.usage import KEPT
 
 
 def routes(api: Api) -> list[Route]:
@@ -24,10 +25,16 @@ def routes(api: Api) -> list[Route]:
             raise Invalid(f"{name} is a day such as 2026-11-01", param=name) from None
 
     async def usage(request: Request, who: Principal) -> Any:
-        """What the organization used: in its lifetime, or from the day `start` up to, not including, `end`."""
+        """What was used: in the organization's lifetime, or from the day `start` up to, not including, `end`. A
+        caller who reaches only their own is shown the work of their own sandboxes; what is kept is the
+        organization's, and is shown to whoever reaches everyone's."""
         start, end = day(request, "start"), day(request, "end")
-        return {"object": "usage", "start": start and start.isoformat(), "end": end and end.isoformat(),
-                **await platform.usage.total(who.org_id, start=start, end=end)}
+        everyone = await may(platform, who, everyones("usage.read"))
+        used = await platform.usage.total(who.org_id, start=start, end=end, subject=None if everyone else who.subject)
+        if not everyone:                           # nobody's in particular: not theirs to be shown
+            used = {**used, **dict.fromkeys(KEPT)}
+        return {"object": "usage", "scope": "all" if everyone else "own", "start": start and start.isoformat(),
+                "end": end and end.isoformat(), **used}
 
     async def key_create(request: Request, who: Principal) -> Any:
         """A key that acts as the caller."""

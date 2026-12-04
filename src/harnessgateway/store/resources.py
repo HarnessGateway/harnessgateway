@@ -59,10 +59,10 @@ class Install:
     ready: bool
     _conn: Connection
 
-    async def end(self, *, ready: bool, log: str) -> None:
-        """Record how an attempt to install it ended."""
-        await self._conn.execute("UPDATE installs SET status = %s, log = %s, updated_at = now() WHERE id = %s",
-                                 ["ready" if ready else "failed", log[-LOG_MAX:], self.id])
+    async def end(self, *, ready: bool, log: str, held: int = 0) -> None:
+        """Record how an attempt to install it ended, and the bytes what it installed holds."""
+        await self._conn.execute("UPDATE installs SET status = %s, log = %s, bytes = %s, updated_at = now() "
+                                 "WHERE id = %s", ["ready" if ready else "failed", log[-LOG_MAX:], held, self.id])
 
 
 def package_key(org_id: str, digest: str) -> str:

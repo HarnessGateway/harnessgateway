@@ -208,7 +208,7 @@ async def test_what_is_used_is_counted_against_who_used_it_and_with_which_key(pl
         finally:
             running.cancel()
             await asyncio.gather(running, return_exceptions=True)
-    rows = await platform.db.all(None, "SELECT subject, key_id, cpu_seconds FROM usage WHERE cpu_seconds > 0")
+    rows = await platform.db.all(None, "SELECT subject, key_id, cpu_seconds FROM work WHERE kind = 'turn'")
     assert rows == [{"subject": BY, "key_id": key.id, "cpu_seconds": 2.0}]
     assert (await platform.usage.total(ORG))["cpu_seconds"] == 2.0                         # an organization's use is the sum
 
