@@ -60,6 +60,16 @@ async def test_an_organization_is_read_and_renamed_and_one_that_is_not_there_is_
     async with fresh.db.tx("org_other") as conn:
         await fresh.orgs.rename(conn, "org_other", "  Renamed  ")
     assert (await fresh.orgs.get("org_other")).name == "Renamed"
+    async with fresh.db.tx("org_third") as conn:                           # made with what else is made with it, or not at all
+        await fresh.orgs.create(conn, "org_third", " A third ")
+    assert (await fresh.orgs.get("org_third")).name == "A third"
+    try:
+        async with fresh.db.tx("org_third") as conn:
+            await fresh.orgs.create(conn, "org_third", "Again")
+    except Exception as refused:
+        assert getattr(refused, "status", 0) == 409
+    else:
+        raise AssertionError("an organization was made twice")
     for wrong in ("", "   ", "x" * 201, 7):
         try:
             async with fresh.db.tx("org_other") as conn:

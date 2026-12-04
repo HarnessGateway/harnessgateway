@@ -3,7 +3,9 @@ An edition with many makes each here, so that an organization is one thing which
 from dataclasses import dataclass
 from datetime import datetime
 
-from harnessgateway.errors import Invalid
+from psycopg import errors
+
+from harnessgateway.errors import Conflict, Invalid
 from harnessgateway.store.db import Connection, Database
 
 NAME_MAX = 200
@@ -45,6 +47,15 @@ class Orgs:
         """Make an organization, unless one of that id is there: it is then left as it is."""
         await self._db.run(None, "INSERT INTO orgs (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
                            [org_id, check_name(name)])
+
+    async def create(self, conn: Connection, org_id: str, name: object) -> None:
+        """Make an organization in the caller's transaction: it is there with whatever else that transaction
+        makes (its first user, say), or not at all. One of that id is refused."""
+        try:
+            async with conn.transaction():
+                await conn.execute("INSERT INTO orgs (id, name) VALUES (%s, %s)", [org_id, check_name(name)])
+        except errors.UniqueViolation:
+            raise Conflict(f"there is already an organization {org_id}") from None
 
     async def rename(self, conn: Connection, org_id: str, name: object) -> None:
         await conn.execute("UPDATE orgs SET name = %s WHERE id = %s", [check_name(name), org_id])
