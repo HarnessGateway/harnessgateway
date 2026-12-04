@@ -171,8 +171,8 @@ async def test_sessions_are_their_requests_and_responses_and_usage_is_the_organi
     second = (await http.post("/v1/responses", json={"model": LINE, "input": "two", "previous_response_id": first["id"]})).json()
     session = first["metadata"]["hg_session"]
     listed = (await http.get("/v1/sessions")).json()["data"]
-    assert [(found["id"], found["turns"], found["model"], found["container_id"]) for found in listed] == [
-        (session, 2, LINE, "cntr_" + session[5:])]
+    assert [(found["id"], found["turns"], found["model"], found["container_id"], found["title"]) for found in listed] == [
+        (session, 2, LINE, "cntr_" + session[5:], "one")]                        # called by the first thing that was said
     turns = (await http.get(f"/v1/sessions/{session}/turns")).json()["data"]
     assert [turn["number"] for turn in turns] == [1, 2]
     assert turns[0]["request"] == {"model": LINE, "input": "one"} and turns[0]["response"] == first
@@ -188,6 +188,7 @@ async def test_sessions_are_their_requests_and_responses_and_usage_is_the_organi
     assert (await http.get("/v1/usage?start=soon")).json()["error"]["param"] == "start"
     assert (await http.delete(f"/v1/responses/{first['id']}")).json()["deleted"]
     assert (await http.get(f"/v1/sessions/{session}/turns")).json()["data"][0]["response"] is None
+    assert (await http.get(f"/v1/sessions/{session}")).json()["title"] == ""    # its words are gone: the title was some of them
     assert (await http.delete(f"/v1/sessions/{session}")).json()["deleted"]
     assert (await http.get(f"/v1/sessions/{session}")).status_code == 404
     another = (await http.post("/v1/keys", json={"name": "my app"})).json()

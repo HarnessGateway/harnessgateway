@@ -11,7 +11,7 @@ from harnessgateway.store.turns import COLUMNS, Turn
 
 _OPEN = "status IN ('queued', 'in_progress')"
 _SUMMARY = (
-    "SELECT s.id, s.owner, s.head_turn_id, s.forked_from_turn_id, s.folder_snapshot_id, s.created_at, "
+    "SELECT s.id, s.owner, s.title, s.head_turn_id, s.forked_from_turn_id, s.folder_snapshot_id, s.created_at, "
     "s.last_active_at, "
     "(SELECT count(*) FROM turns t WHERE t.session_id = s.id) AS turns, "
     "COALESCE((SELECT n.bytes FROM snapshots n WHERE n.id = h.snapshot_id), 0) AS bytes, "
@@ -26,6 +26,7 @@ class Session:
 
     id: str
     owner: str                                 # who started it
+    title: str                                 # the beginning of the first thing its user said
     head_turn_id: str | None
     forked_from_turn_id: str | None
     folder_snapshot_id: str | None             # the snapshot its folders hold where the driver keeps them

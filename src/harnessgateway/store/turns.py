@@ -17,6 +17,7 @@ from harnessgateway.domain.egress import BoundSecret
 from harnessgateway.domain.line import NONE, Line
 from harnessgateway.domain.outcome import CANCELLED, FINAL, Outcome
 from harnessgateway.domain.principal import Principal
+from harnessgateway.domain.request import title_of
 from harnessgateway.domain.resolve import Resolved
 from harnessgateway.domain.response import LAST_EVENTS, envelope_event, response_object
 from harnessgateway.domain.sealing import Sealer
@@ -119,8 +120,9 @@ class Turns:
                     session_id = parent.session_id
             if session_id is None:
                 session_id = new_id("session")
-                await conn.execute("INSERT INTO sessions (id, org_id, owner, forked_from_turn_id) VALUES "
-                                   "(%s, %s, %s, %s)", [session_id, org_id, who.subject, parent.id if parent else None])
+                await conn.execute("INSERT INTO sessions (id, org_id, owner, title, forked_from_turn_id) VALUES "
+                                   "(%s, %s, %s, %s, %s)", [session_id, org_id, who.subject, title_of(dict(request)),
+                                                            parent.id if parent else None])
             row = await (await conn.execute(
                 "INSERT INTO turns (id, org_id, session_id, parent_id, number, status, environment, harness, "
                 "provider, model, request, credentials, store, principal, key_id) "
@@ -291,6 +293,9 @@ class Turns:
             await conn.execute("UPDATE turns SET deleted_at = now(), request = NULL, output = '[]', log = '', "
                                "bytes = 0 WHERE id = %s", [turn_id])
             await conn.execute("DELETE FROM events WHERE turn_id = %s", [turn_id])
+            await conn.execute(                    # a session is called by its first request's words: they go with it
+                "UPDATE sessions s SET title = '' FROM turns t WHERE t.id = %s AND t.number = 1 "
+                "AND s.id = t.session_id AND s.forked_from_turn_id IS NULL", [turn_id])
             if by is not None:
                 await self._tell(conn, Change("responses.deleted", org_id, by, turn_id))
 

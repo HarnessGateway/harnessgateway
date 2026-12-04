@@ -118,3 +118,15 @@ def test_every_secret_a_request_can_carry_is_hidden_wherever_the_request_holds_i
         {"domain": "api.example.com", "name": "API_KEY", "value": "hgs_0"}, {"domain": "not a host", "name": "X", "value": "hgs_1"},
         {"domain": "api.example.com", "name": "LEFT_OUT"}]
     assert cleaned["input"][0]["tools"][0]["authorization"] == "hgs_4" and cleaned["model"] == body["model"]
+
+
+def test_a_session_is_called_by_the_beginning_of_the_first_thing_its_user_said():
+    from harnessgateway.domain.request import TITLE_MAX, title_of
+    assert title_of({"input": "  Build me a landing page  "}) == "Build me a landing page"
+    assert title_of({"input": "x" * 500}) == "x" * TITLE_MAX
+    spoken = [{"role": "developer", "content": "Be brief."},
+              {"role": "user", "content": [{"type": "input_image", "file_id": "file_1"}, {"type": "input_text", "text": " What is this? "}]}]
+    assert title_of({"input": spoken}) == "What is this?"                      # the user's words, not the developer's
+    assert title_of({"input": [{"role": "user", "content": "plain words"}]}) == "plain words"
+    for nothing in ({"input": ""}, {"input": "   "}, {"input": []}, {"input": [{"type": "function_call_output", "output": "x"}]}, {}):
+        assert title_of(nothing) == ""                                         # nothing said: no title, and never a guess

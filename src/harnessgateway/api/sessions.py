@@ -24,7 +24,8 @@ def _time(value: datetime | None) -> str | None:
 
 def _session(session: Session) -> dict[str, Any]:
     ran_with = [session.environment, session.harness, session.provider or NONE, session.model or NONE]
-    return {"id": session.id, "object": "session", "owner": session.owner, "container_id": container_of(session.id),
+    return {"id": session.id, "object": "session", "owner": session.owner, "title": session.title,
+            "container_id": container_of(session.id),
             "head_response_id": session.head_turn_id, "forked_from_response_id": session.forked_from_turn_id,
             "turns": session.turns, "bytes": session.bytes, "status": session.status,
             "model": "/".join(ran_with) if session.environment and session.harness else None,     # type: ignore[arg-type]

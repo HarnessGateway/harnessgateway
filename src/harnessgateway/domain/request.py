@@ -27,6 +27,7 @@ from harnessgateway.errors import Invalid
 
 METADATA_MAX = 16                              # pairs, as the Responses API allows
 OURS = "hg_"                                   # metadata keys the platform writes in a response
+TITLE_MAX = 60                                 # how much of what was first said a session is called by
 # Fields of the API that name state kept by OpenAI, which there is none of here.
 _NOT_HERE = {"conversation": "a session is continued with previous_response_id",
              "prompt": "send the text itself, as input and instructions"}
@@ -201,3 +202,17 @@ def input_items(response_id: str, body: dict[str, Any]) -> list[dict[str, Any]]:
         {"role": "user", "content": [{"type": "input_text", "text": given}]}]
     stem = response_id.partition("_")[2]
     return [{"type": "message", "id": f"msg_{stem}_{number}", **item} for number, item in enumerate(items)]
+
+
+def title_of(body: dict[str, Any]) -> str:
+    """What a session is called: the beginning of the first thing its user said. Nothing, when nothing was said in
+    words."""
+    given = body.get("input")
+    if isinstance(given, str):
+        return given.strip()[:TITLE_MAX]
+    for item in given if isinstance(given, list) else []:
+        content = item.get("content") if isinstance(item, dict) and item.get("role") == "user" else None
+        for part in [{"type": "input_text", "text": content}] if isinstance(content, str) else content or []:
+            if isinstance(part, dict) and part.get("type") == "input_text" and str(part.get("text", "")).strip():
+                return str(part["text"]).strip()[:TITLE_MAX]
+    return ""

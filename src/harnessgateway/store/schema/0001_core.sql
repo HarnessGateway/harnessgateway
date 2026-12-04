@@ -106,6 +106,7 @@ CREATE TABLE sessions (
     id                   text PRIMARY KEY,
     org_id               text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
     owner                text NOT NULL,                 -- whoever started it: a session is its starter's
+    title                text NOT NULL DEFAULT '',      -- the beginning of the first thing its user said
     head_turn_id         text,
     forked_from_turn_id  text,
     folder_snapshot_id   text,                         -- what its folders hold, where a driver keeps them; NULL: unknown
