@@ -46,7 +46,7 @@ async def test_a_key_is_refused_from_its_time_and_does_only_what_its_scopes_matc
     await ready(platform)
     _, key = await platform.keys.create(ORG, "first key", by=HOST, subject=ADMIN)
     async with public(platform, key) as owner:
-        scopes = ["responses.*", "sessions.read", "environments.read", "harnesses.read"]
+        scopes = ["responses.*", "sessions.read", "environments.use", "harnesses.use"]
         narrow = (await owner.post("/v1/keys", json={"name": "only responses", "scopes": scopes, "expires_at": SOON})).json()
         assert narrow["scopes"] == scopes and narrow["expires_at"].startswith(SOON[:19])
         async with public(platform, narrow["key"]) as app:
@@ -63,15 +63,17 @@ async def test_a_key_is_refused_from_its_time_and_does_only_what_its_scopes_matc
             assert more.status_code == 403 and more.json()["error"]["message"].endswith("which does not allow sessions.write")
             said = (await app.get("/v1/me")).json()                         # asking what it may do is never limited
             assert (said["subject"], said["key"]) == (ADMIN, narrow["id"])
-            assert said["allows"] == ["environments.read", "harnesses.read", "me.read", "responses.delete", "responses.read",
+            assert said["allows"] == ["environments.use", "harnesses.use", "me.read", "responses.delete", "responses.read",
                                       "responses.write", "sessions.read"]
-        # Running a turn is using what its line names: a key that reads none of them runs nothing, and one that
-        # reads the environment and the harness still names no provider. Nothing of a refused request is queued.
-        for held, lacks in ((["responses.*"], "environments.read"), (["responses.*", "environments.read"], "harnesses.read"),
-                            (["responses.*", "environments.read", "harnesses.read"], "providers.read")):
+        # Running a turn is using what its line names: a key that may use none of them runs nothing, one that may
+        # use the environment and the harness still names no provider, and one that may only read them opens them and
+        # runs nothing. Nothing of a refused request is queued.
+        for held, lacks in ((["responses.*"], "environments.use"), (["responses.*", "environments.use"], "harnesses.use"),
+                            (["responses.*", "environments.use", "harnesses.use"], "providers.use"),
+                            (["responses.*", "environments.read", "harnesses.*"], "environments.use")):
             other = (await owner.post("/v1/keys", json={"name": "runs", "scopes": held})).json()
             async with public(platform, other["key"]) as app:
-                line = LINE if lacks != "providers.read" else "default/echo/anywhere/a-model"
+                line = LINE if lacks != "providers.use" else "default/echo/anywhere/a-model"
                 refused = await app.post("/v1/responses", json={"model": line, "input": "x"})
                 assert refused.status_code == 403 and refused.json()["error"]["message"].endswith(f"which does not allow {lacks}"), refused.text
         assert len(await platform.db.all(None, "SELECT id FROM turns")) == 1
@@ -81,9 +83,9 @@ async def test_a_key_is_refused_from_its_time_and_does_only_what_its_scopes_matc
             assert ended.status_code == 401 and ended.json()["error"]["code"] == "invalid_api_key"
         everything = (await owner.get("/v1/me")).json()["allows"]
         assert {"keys.write", "keys.delete", "keys.read:all", "keys.delete:all", "sessions.read:all", "sessions.write", "sessions.write:all",
-                "sessions.delete:all", "files.read:all", "files.delete:all", "providers.write", "providers.delete", "packages.read",
+                "sessions.delete:all", "files.read:all", "files.delete:all", "providers.write", "providers.delete", "providers.use", "providers.read", "harnesses.read",
                 "containers.delete", "usage.read"} <= set(everything)
-        assert everything == sorted(everything) and not [action for action in everything if action.rpartition(".")[2].partition(":")[0] not in ("read", "write", "delete")]
+        assert everything == sorted(everything) and not [action for action in everything if action.rpartition(".")[2].partition(":")[0] not in ("use", "read", "write", "delete")]
         unknown = await owner.post("/v1/keys", json={"name": "x", "scopes": ["responses.*", "sesions.read"]})     # a scope that could never allow anything
         assert unknown.status_code == 400 and unknown.json()["error"]["param"] == "scopes" and "'sesions.read' matches no action" in unknown.json()["error"]["message"]
         for body, param in (({"name": "x", "scopes": ["everything"]}, "scopes"), ({"name": "x", "scopes": "responses.*"}, "scopes"),

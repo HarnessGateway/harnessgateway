@@ -1,5 +1,7 @@
-"""Permissions. Every route names what it does as an action: `noun.verb`, where the verb is `read`, `write`, or
-`delete` (`responses.write`, `providers.read`, `keys.delete`). What a caller makes is theirs (a session, a key, an
+"""Permissions. Every route names what it does as an action: `noun.verb`, where the verb is `use`, `read`, `write`,
+or `delete` (`responses.write`, `providers.use`, `keys.delete`). To use a provider, an environment, or a harness is
+to name it in a model line and see that it is there; to read one is to open what it holds.
+What a caller makes is theirs (a session, a key, an
 uploaded file), and reaching someone else's is the same action with the scope `:all` (`sessions.read:all`).
 
 A pattern is an action in which the noun or the verb may be `*`. An API key's scopes are patterns, and so is what
@@ -14,7 +16,7 @@ from dataclasses import dataclass
 from harnessgateway.errors import Invalid
 
 ANYONE = "me.read"                             # what every caller may do, whatever limits them: ask what they may do
-VERBS = ("read", "write", "delete")
+VERBS = ("use", "read", "write", "delete")
 PATTERNS_MAX = 200
 _ALL = ":all"                                  # the scope of what is everyone's, and not only the caller's own
 _NOUN, _VERB = r"[a-z][a-z0-9_]*", "|".join(VERBS)
@@ -34,7 +36,7 @@ class On:
 
 
 def is_action(value: object) -> bool:
-    """Whether this is something a route may name: a noun, one of the three verbs, and at most the scope."""
+    """Whether this is something a route may name: a noun, one of the verbs, and at most the scope."""
     return isinstance(value, str) and _ACTION.fullmatch(value) is not None
 
 

@@ -25,14 +25,15 @@ log = logging.getLogger(__name__)
 
 BODY_MAX = 32 * 1024 * 1024
 SESSION_READ, SESSION_WRITE, SESSION_DELETE = "sessions.read", "sessions.write", "sessions.delete"
-DEFINITION_READ = "definitions.read"           # opening what a provider or an environment is, beyond that it is there
 # What a caller makes is theirs: a session with its responses and its files, an uploaded file, a key. Doing any of
 # these to one that someone else made is the same action on everyone's.
 OWNED = (SESSION_READ, SESSION_WRITE, SESSION_DELETE, "responses.read", "responses.write", "responses.delete",
          "containers.read", "containers.delete", "files.read", "files.delete", "keys.read", "keys.delete")
 # What is asked beside the action a route names: changing a session (continuing one is a response, so no route
-# names it), opening a definition, and each action on what is someone else's.
-BESIDE = (ANYONE, SESSION_WRITE, DEFINITION_READ, *(everyones(action) for action in OWNED))
+# names it), opening a provider, an environment, or a harness (the route that lists them asks only to use them), and
+# each action on what is someone else's.
+OPENED = ("providers.read", "environments.read", "harnesses.read")
+BESIDE = (ANYONE, SESSION_WRITE, *OPENED, *(everyones(action) for action in OWNED))
 KEY_FIELDS = ("name", "expires_at", "scopes")                         # what a key is made from
 Handler = Callable[[Request, Principal], Awaitable[Any]]
 _calling: ContextVar[Principal | None] = ContextVar("calling", default=None)
@@ -90,10 +91,10 @@ class Api:
         return who
 
     def route(self, path: str, method: str, action: str, handler: Handler) -> Route:
-        """A route for an authenticated caller who may do `action` (`responses.write`, `providers.read`, …): what
+        """A route for an authenticated caller who may do `action` (`responses.write`, `providers.use`, …): what
         the route does, which is reading for a GET, deleting for a DELETE, and writing otherwise, unless it says
         why not."""
-        assert permission.is_action(action), f"{method} {path}: {action!r} is not noun.read, noun.write, or noun.delete"
+        assert permission.is_action(action), f"{method} {path}: {action!r} is not noun.verb, of the verbs there are"
         self.actions.add(action)
 
         async def handle(request: Request) -> Any:

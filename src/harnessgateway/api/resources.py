@@ -1,7 +1,7 @@
 """Providers, environments, and harnesses: one shape with one set of verbs. PUT makes or replaces. Each is asked
-about by its own name. Reading one is reading that it is there, which is all a model line needs: what a provider
-or an environment holds (its addresses, its network, its variables, its scripts) is opened as `definitions.read`,
-as a harness's package is opened as `packages.read`."""
+about by its own name. To use one is to name it in a model line and see that it is there, which is all a request
+needs; to read one is to open what it holds: a provider's addresses, an environment's network, variables, and
+scripts, a harness's package."""
 
 from functools import partial
 from typing import Any
@@ -11,7 +11,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from harnessgateway import defaults
-from harnessgateway.api.http import DEFINITION_READ, Api, may, page_of, parse_object, permit, reaches, read_body
+from harnessgateway.api.http import Api, may, page_of, parse_object, permit, reaches, read_body
 from harnessgateway.domain.package import PACKED_MAX, UNPACKED_MAX, PackageFile, is_stray, write_archive
 from harnessgateway.domain.permission import On
 from harnessgateway.domain.principal import Principal
@@ -34,19 +34,19 @@ def routes(api: Api) -> list[Route]:
                           "another name", param="name")
 
     async def seen(kind: str, who: Principal, resource: Any) -> dict[str, Any]:
-        """A definition as this caller may see it: in full when they may open it, and otherwise as it is named."""
-        opens = kind == "harnesses" or await may(platform, who, DEFINITION_READ, On(kind, resource.name))
+        """A definition as this caller may see it: in full when they may read it, and otherwise as it is named."""
+        opens = await may(platform, who, f"{kind}.read", On(kind, resource.name))
         return resource.shown() if opens else resource.named()                     # type: ignore[no-any-return]
 
     async def listed(kind: str, request: Request, who: Principal) -> Any:
-        """Those of the kind the caller may read, each asked about by name."""
+        """Those of the kind the caller may use, each asked about by name."""
         found = [resource for resource in await resources.all(who.org_id, kind)
-                 if await may(platform, who, f"{kind}.read", On(kind, resource.name))]
+                 if await may(platform, who, f"{kind}.use", On(kind, resource.name))]
         return page_of([await seen(kind, who, resource) for resource in found], request, key="name")
 
     async def one(kind: str, request: Request, who: Principal) -> Any:
         name = request.path_params["name"]
-        await permit(platform, who, f"{kind}.read", On(kind, name))
+        await permit(platform, who, f"{kind}.use", On(kind, name))
         return await seen(kind, who, await resources.get(who.org_id, kind, name))
 
     async def package_from(who: Principal, session_id: object, path: object) -> bytes:
@@ -89,9 +89,9 @@ def routes(api: Api) -> list[Route]:
 
     async def package(request: Request, who: Principal) -> Any:
         """A harness's package, as the archive PUT takes: so a harness can be kept, moved and changed. It is asked
-        for as reading packages, not harnesses: whoever only names a harness in a request reads that it is there,
-        and takes nothing of how it is built."""
-        await permit(platform, who, "packages.read", On("harnesses", request.path_params["name"]))
+        for as reading the harness: whoever only uses one names it in a request, and takes nothing of how it is
+        built."""
+        await permit(platform, who, "harnesses.read", On("harnesses", request.path_params["name"]))
         found = await resources.get(who.org_id, "harnesses", request.path_params["name"])
         filename = f"{found.name}.tar.gz"
         return Response(await resources.package(who.org_id, found.spec["digest"]), media_type="application/gzip",
@@ -105,10 +105,10 @@ def routes(api: Api) -> list[Route]:
         return {"name": name, "deleted": True}
 
     return [
-        api.route("/v1/harnesses/{name}/package", "GET", "packages.read", package),
+        api.route("/v1/harnesses/{name}/package", "GET", "harnesses.read", package),
         *(route for kind in KINDS for route in (              # the same four verbs for each of the three kinds
-            api.route(f"/v1/{kind}", "GET", f"{kind}.read", partial(listed, kind)),
-            api.route(f"/v1/{kind}/{{name}}", "GET", f"{kind}.read", partial(one, kind)),
+            api.route(f"/v1/{kind}", "GET", f"{kind}.use", partial(listed, kind)),
+            api.route(f"/v1/{kind}/{{name}}", "GET", f"{kind}.use", partial(one, kind)),
             api.route(f"/v1/{kind}/{{name}}", "PUT", f"{kind}.write", partial(apply, kind)),
             api.route(f"/v1/{kind}/{{name}}", "DELETE", f"{kind}.delete", partial(delete, kind)))),
     ]

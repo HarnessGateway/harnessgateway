@@ -32,6 +32,7 @@ from harnessgateway.testing import FakeDriver
 
 HERE = Path(__file__).parent
 DENIED = "denied-by-sample.example.com"
+RESOURCES = ("providers", "environments", "harnesses")
 
 
 class MemoryBlobs:
@@ -99,8 +100,9 @@ class Edition(Extension):
         return Principal(org_id, user) if user else None
 
     async def authorize(self, who: Principal, action: str, on: On) -> None:
-        if who.subject == "reader" and (not action.endswith(".read") or action in ("packages.read", "definitions.read")):
-            raise Forbidden(f"{who.subject} may read what there is, and {action} is not that")
+        noun, _, verb = action.partition(".")       # someone who uses what there is, and opens none of how it is made
+        if who.subject == "reader" and (verb not in ("use", "read") or (verb == "read" and noun in RESOURCES)):
+            raise Forbidden(f"{who.subject} may use what there is, and {action} is not that")
         if who.subject.startswith("member") and action.endswith(":all"):     # roles, in miniature: their own, not everyone's
             raise Forbidden(f"{who.subject} reaches what is their own, and {action} is everyone's")
         # A grouping, in miniature: someone of a team uses what the organization has that is named for the team. The

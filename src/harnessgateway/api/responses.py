@@ -33,7 +33,7 @@ _STREAMED = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}      # a st
 
 async def accept(platform: Platform, who: Principal, body: dict[str, Any]) -> Turn:
     """Queue the turn a valid request asks for; or refuse, naming what is wrong. Its line names an environment, a
-    harness, and a provider, each of which the caller may read: running a turn is using them, and each is asked
+    harness, and a provider, each of which the caller may use: running a turn is using them, and each is asked
     about by its own name. A request continues from a turn that has ended and left a saved state, whose files fit
     the environment it now names, in a session the caller may change, on any line they may use; and the uploaded
     files it names are ones the caller may read."""
@@ -41,7 +41,7 @@ async def accept(platform: Platform, who: Principal, body: dict[str, Any]) -> Tu
     named = {"environments": line.environment, "harnesses": line.harness,
              **({"providers": line.provider} if line.provider != NONE else {})}
     for kind, name in named.items():               # asked before a name is said to be there, or not
-        await permit(platform, who, f"{kind}.read", On(kind, name))
+        await permit(platform, who, f"{kind}.use", On(kind, name))
     resolved = await platform.resources.resolve(org_id, line)
     parent, previous = None, body.get("previous_response_id")
     if previous is not None:

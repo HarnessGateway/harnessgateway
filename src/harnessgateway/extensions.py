@@ -67,7 +67,7 @@ class Extension:
         return None
 
     async def authorize(self, who: Principal, action: str, on: On) -> None:
-        """Called with every check: what is done (`responses.write`, `providers.read`, …; with `:all` when it is
+        """Called with every check: what is done (`responses.write`, `providers.use`, …; with `:all` when it is
         done to what someone else made) and what it is done to (`on`: the kind of thing, its name or its id, and
         whose it is; a name that is empty asks about the kind as a whole). Raise a `Forbidden` to refuse it. The
         core allows whoever is authenticated to do everything their key is not limited away from: a key's own

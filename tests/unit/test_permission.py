@@ -10,7 +10,7 @@ OWN, EVERYTHING = ("*.*",), ("*.*:all",)
 
 
 def test_an_action_is_a_noun_and_one_of_three_verbs_and_everyones_is_the_same_action_with_a_scope():
-    assert VERBS == ("read", "write", "delete") and ANYONE == "me.read"     # what nobody is ever limited away from
+    assert VERBS == ("use", "read", "write", "delete") and ANYONE == "me.read"     # what nobody is ever limited away from
     assert everyones("sessions.read") == "sessions.read:all"
     for action in ("providers.read", "service_accounts.write", "keys.delete", "sessions.delete:all"):
         assert is_action(action), action
@@ -65,3 +65,14 @@ def test_a_pattern_that_matches_no_action_there_is_is_refused_by_name():
         with pytest.raises(Invalid) as refusal:
             known(("providers.read", nothing), actions, "scopes")
         assert refusal.value.param == "scopes" and repr(nothing) in refusal.value.message, nothing
+
+
+def test_using_a_resource_is_its_own_verb_and_reading_one_never_includes_it():
+    """Whoever may use an environment names it in a model line and sees its name; opening what it holds is reading
+    it. Neither is the other: a pattern says which, and `*` for the verb says both."""
+    assert is_action("environments.use") and is_action("providers.use") and is_action("harnesses.use")
+    assert allows(["environments.use"], "environments.use") and not allows(["environments.use"], "environments.read")
+    assert not allows(["environments.read"], "environments.use") and not allows(["*.read"], "providers.use")
+    assert allows(["environments.*"], "environments.use") and allows(["*.use"], "harnesses.use")
+    assert within(["providers.use"], ["providers.*"]) and not within(["providers.read"], ["providers.use"])
+    assert checked(["providers.use", "*.use"], "scopes") == ("providers.use", "*.use")

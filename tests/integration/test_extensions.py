@@ -51,7 +51,7 @@ async def test_an_edition_replaces_parts_is_asked_and_told_and_adds_its_own_with
             assert "sk-real" in (await platform.resources.secrets(ORG, "providers", "p")).values()      # edition's sealer keeps,
                                                                                                          # with no HG_SECRET_KEY
             refused = await http.put("/v1/environments/default", headers=reader, json={"image": "node:22"})
-            assert refused.status_code == 403 and "may read" in refused.json()["error"]["message"]    # its say on who may
+            assert refused.status_code == 403 and "may use what there is" in refused.json()["error"]["message"]    # its say on who may
             assert (await http.delete("/v1/providers/p", headers=reader)).status_code == 403           # deleting is not reading either
             assert (await http.get("/v1/environments", headers=reader)).status_code == 200
             assert (await http.get("/v1/harnesses/echo", headers=reader)).status_code == 200      # who reads harnesses reads which there are,

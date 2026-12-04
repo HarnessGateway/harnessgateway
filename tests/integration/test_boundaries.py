@@ -156,8 +156,8 @@ async def test_every_check_names_what_is_done_and_what_it_is_done_to_and_a_list_
             await platform.resources.apply(ORG, "environments", "red-other", {"image": "node:22", "harnesses": ["red-agent"]}, by=BY)
             moved = (await ana.post("/v1/responses", json={"model": "red-other/red-agent/none/none", "input": "on", "previous_response_id": done["id"]})).json()
             assert moved["status"] == "completed" and moved["metadata"]["hg_session"] == done["metadata"]["hg_session"]
-        # Reading a definition is reading that it is there. What it holds is opened as definitions.read, as a
-        # harness's package is opened as packages.read: whoever only uses one learns nothing of how it is made.
+        # Using a resource is naming it in a model line, and seeing that it is there. What it holds is opened by
+        # reading it, and so is a harness's package: whoever only uses one learns nothing of how it is made.
         async with person(platform, "reader") as reader:
             named = (await reader.get("/v1/environments/red-env")).json()
             assert named["harnesses"] == ["red-agent"] and "image" not in named and "network" not in named and "variables" not in named
@@ -165,7 +165,13 @@ async def test_every_check_names_what_is_done_and_what_it_is_done_to_and_a_list_
             assert (await reader.get("/v1/providers/red-model")).json()["apis"] == ["anthropic"]            # the APIs it speaks, not where
             assert all("image" not in each for each in (await reader.get("/v1/environments")).json()["data"])
             allowed = (await reader.get("/v1/me")).json()["allows"]
-            assert "environments.read" in allowed and "definitions.read" not in allowed and "packages.read" not in allowed
+            assert {"environments.use", "providers.use", "harnesses.use"} <= set(allowed)
+            assert not {"environments.read", "providers.read", "harnesses.read"} & set(allowed)
+            assert [each["name"] for each in (await reader.get("/v1/harnesses")).json()["data"]] == ["blue-agent", "red-agent"]
+            opened = await reader.get("/v1/harnesses/red-agent/package")
+            assert opened.status_code == 403 and "harnesses.read is not that" in opened.json()["error"]["message"]
+            used = (await reader.post("/v1/responses", json={"model": "red-env/red-agent/red-model/m", "input": "hi"}))
+            assert used.status_code == 403 and "responses.write is not that" in used.json()["error"]["message"]
     finally:
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
