@@ -12,8 +12,8 @@ async function session(main, id) {
   const [summary, turns, known] = await Promise.all([get(`/v1/sessions/${id}`), get(`/v1/sessions/${id}/turns`), names()]);
   add(clear(main), h("div", { class: "column" }, h("a", { class: "crumb", href: "#/sessions" }, icon("back"), "Sessions"),
     h("div", { class: "head", style: "margin-bottom:28px" },
-      h("div", {}, h("h1", { class: "mono", style: "font-size:17px" }, id),
-        h("div", { class: "sub" }, `${summary.turns} turn${summary.turns === 1 ? "" : "s"} · ${bytes(summary.bytes)} saved · last active ${ago(summary.last_active_at)} · started by ${named(known, summary.owner)}`,
+      h("div", { style: "min-width:0" }, h("h1", { style: "font-size:17px" }, summary.title || id),
+        h("div", { class: "sub" }, mono(id), ` · ${summary.turns} turn${summary.turns === 1 ? "" : "s"} · ${bytes(summary.bytes)} saved · last active ${ago(summary.last_active_at)} · started by ${named(known, summary.owner)}`,
           summary.forked_from_response_id && ` · forked from ${summary.forked_from_response_id}`)),
       h("div", { class: "acts" }, summary.head_response_id && may("responses.write") && may("sessions.write")
         && h("a", { href: `#/chat/open/${id}` }, h("button", {}, "Continue in chat")),
@@ -34,7 +34,7 @@ export async function sessions(main, params) {
   const [page, known] = await Promise.all([get("/v1/sessions?limit=100"), names()]);
   add(clear(main), top("Sessions", "Every session you may read, whichever application started it, most recently active first. Open one to read its conversation."),
     page.data.length ? h("div", { class: "panel listing" }, page.data.map(found => h("a", { href: `#/sessions/${found.id}` },
-      h("div", { style: "min-width:0" }, h("div", { class: "mono" }, found.model || "—"), h("div", { class: "muted small mono" }, `${found.id} · started by ${named(known, found.owner)}`)),
+      h("div", { style: "min-width:0" }, h("div", {}, found.title || found.id), h("div", { class: "muted small mono" }, `${found.model || "—"} · ${found.id} · started by ${named(known, found.owner)}`)),
       pill(found.status || "empty", STATUS[found.status]), h("span", { class: "muted small" }, `${found.turns} turn${found.turns === 1 ? "" : "s"} · ${bytes(found.bytes)}`),
       h("span", { class: "muted small" }, ago(found.last_active_at)))))
       : h("div", { class: "empty" }, "No sessions yet. Send a request to POST /v1/responses, or start a chat."),

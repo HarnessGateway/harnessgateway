@@ -3,6 +3,7 @@
 
 const SVG = "http://www.w3.org/2000/svg";
 const ICONS = {
+  menu: "M4 6h16M4 12h16M4 18h16", signout: "M14 4h5v16h-5M10 8l4 4-4 4M14 12H4",
   chat: "M4 5h16v11H9l-5 4z", providers: "M7 18a4 4 0 0 1-.5-7.97 5.5 5.5 0 0 1 10.6-1.2A4.6 4.6 0 0 1 17 18z", environments: "M4 6h16v12H4zM8 10l2 2-2 2M13 14h3",
   harnesses: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5", sessions: "M4 6h16M4 12h16M4 18h9",
   usage: "M5 20V10M12 20V4M19 20v-7", back: "M15 6l-6 6 6 6", plus: "M12 5v14M5 12h14", close: "M6 6l12 12M18 6L6 18",

@@ -30,3 +30,13 @@
 .pane { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; } .pane .code { flex: 1; min-height: 0; }
 .pane .bar { display: flex; align-items: center; gap: 12px; min-height: 34px; } .pane .bar b { font: 600 13px var(--mono); } .pane .bar .acts { margin-left: auto; }
 .note { padding: 10px 14px; border-radius: 10px; background: var(--warn-soft); color: var(--warn); font-size: 13px; } .note.bad { background: var(--bad-soft); color: var(--bad); }
+
+/* a small screen: the header and its actions wrap, the tabs scroll, and the tree sits above the file */
+@media (max-width: 760px) {
+  .head { flex-wrap: wrap; } .head .acts { margin-left: 0; flex-wrap: wrap; }
+  .tabs { overflow-x: auto; } .tabs a { white-space: nowrap; }
+  .files { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; } .tree { max-height: 220px; } .pane .code { min-height: 360px; }
+  .pane .bar { flex-wrap: wrap; } .pane .bar .acts { margin-left: 0; flex-wrap: wrap; }
+  .rows .heads { display: none; } .rows .row { flex-wrap: wrap; } .rows .row > input { flex: 1 1 40%; } .rows .row > select { flex: 1 1 100%; }
+  .code textarea { font-size: 13px; }               /* code keeps its size, and its line numbers beside it */
+}

@@ -1,11 +1,15 @@
-// The console's only way to the platform: its public API, with the key the person signed in with. Everything the
-// console shows, any other client of the API can read the same way.
+// The console's only way to the platform: its public API, with the credential the person signed in holds (a login's
+// token, which is sent as an API key is). Everything the console shows, any other client of the API can read the
+// same way.
 
 const KEY = "hg.key";
 export const session = {
   get key() { return sessionStorage.getItem(KEY); },
   set key(value) { value ? sessionStorage.setItem(KEY, value) : sessionStorage.removeItem(KEY); },
-  who: "",          // who is signed in, as the platform names them in its answers: what in this browser is theirs is kept under it
+  who: "",          // who is signed in, by their identity's id: what in this browser is theirs is kept under it
+  name: "",         // their name, and their role, as a person reads them
+  role: "",
+  keyId: null,      // the API key the credential is, by its id, when it is one
   allows: new Set(),      // the actions they may do, as the platform says: what a page asks before it reads what may not be theirs
 };
 
@@ -24,7 +28,6 @@ export async function call(method, path, body, { raw = false, signal } = {}) {
     if (response.status === 401) window.dispatchEvent(new Event("hg-signed-out"));
     throw error;
   }
-  session.who = response.headers.get("hg-subject") || session.who;
   return raw ? response : response.json();
 }
 export const get = (path, options) => call("GET", path, undefined, options);
@@ -60,6 +63,5 @@ export async function stream(method, path, body, onEvent, signal) {
     }
   }
 }
-
 /** The id a session's work is read under in the Containers API. */
 export const containerOf = sessionId => `cntr_${sessionId.slice(5)}`;

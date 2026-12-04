@@ -52,3 +52,21 @@
 table.grid th, table.grid td { border: 1px solid var(--line); padding: 4px 10px; white-space: nowrap; text-align: left; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
 table.grid th { background: var(--sunk); position: sticky; top: 0; font-weight: 600; } table.grid .ln { color: var(--faint); text-align: right; background: var(--sunk); }
 .nb-cell { margin: 0 0 14px; } .nb-in { font: 11.5px var(--mono); color: var(--faint); } .nb-out { margin: 6px 0; font-size: 12.5px; max-height: 420px; } .nb-out img { max-width: 100%; }
+
+/* a small screen: the conversation alone, with its list and its panel drawn over it when they are asked for */
+@media (max-width: 760px) {
+  .chat, .chat.nolist { grid-template-columns: minmax(0, 1fr); position: relative; }
+  .chat .list { position: absolute; inset: 0; z-index: 20; background: var(--bg); border-right: 0; }
+  .chat .rows a { height: 42px; }
+  .chat-head { flex-wrap: wrap; gap: 6px; padding: 6px 8px; } .chat-head .session { display: none; } .chat-head .show-files { margin-left: auto; }
+  .line-bar { order: 5; flex: 1 1 100%; flex-wrap: wrap; font-size: 0; }      /* two fields a row; the strokes between them are not drawn */
+  .line-bar select, .line-bar input { flex: 1 1 40%; min-width: 0; height: 36px; font-size: 16px; }
+  .chat .log { padding: 18px 14px; } .hello { margin-top: 8vh; padding: 0 8px; }
+  .composer { width: calc(100% - 20px); margin-bottom: max(10px, env(safe-area-inset-bottom)); } .composer textarea { font-size: 16px; }
+  .side, .side.wide { position: fixed; inset: 0; z-index: 30; width: 100%; border-left: 0; padding-top: env(safe-area-inset-top); }
+  .doc { padding: 16px 16px 40px; }
+}
+/* a screen that is touched has nothing to hover: what a row offers is always there */
+@media (hover: none) {
+  .chat .rows a button, .files-list .dl { display: inline-flex; } .chat .rows a .working { display: none; }
+}

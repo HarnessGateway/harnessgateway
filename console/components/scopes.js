@@ -1,9 +1,9 @@
 // Choosing actions: what an API key is limited to, or a role allows. Each choice is an action the platform has
-// (GET /v1/permissions), so nothing misspelt can be chosen. A pattern that is held already and is no single action
+// (GET /v1/me), so nothing misspelt can be chosen. A pattern that is held already and is no single action
 // (providers.*) stays a choice of its own, so that saving changes only what was ticked.
 import { h } from "../lib/dom.js";
 
-const VERBS = ["read", "write", "delete"];
+const VERBS = ["use", "read", "write", "delete"];
 /** Where a pattern stands among those of its noun: by its verb, one's own before everyone's, and a wildcard last. */
 const place = pattern => {
   const [verb, scope] = pattern.slice(pattern.indexOf(".") + 1).split(":");

@@ -1,8 +1,8 @@
 // Harnesses: a card for each, and an editor like an environment's. A harness is a package of files and nothing
 // else, so its first tab is the files themselves, edited here; the other is which environments carry it, since
 // everything about where it runs is an environment's to say. Edits are a working copy, packed and saved once. Out
-// of the console and back in, a harness is its package archive. Whoever may only read harnesses sees which there
-// are; a package is opened by whoever may read packages, saved by whoever may write harnesses, and deleted by whoever may.
+// of the console and back in, a harness is its package archive. This page is for whoever may read harnesses: a
+// package is opened by them, saved by whoever may write harnesses, and deleted by whoever may delete them.
 import { code } from "../../components/code.js";
 import { drafts, frame, NEW } from "../../components/editor.js";
 import { ask, confirm, dialog, fail, toast } from "../../components/feedback.js";
@@ -24,7 +24,7 @@ const carrying = (environments, name) => environments.filter(e => e.harnesses.in
 const begun = (files, more = {}) => ({ files, filesChanged: true, carried: [], carriedBefore: [], open: "run", dirty: true, ...more });
 // An environment is saved whole, so which environments carry a harness is changed only by whoever may open one and
 // write it: anyone else is shown which do, and what they hold is never sent back as if it were all there is.
-const carries = () => may("definitions.read") && may("environments.write");
+const carries = () => may("environments.read") && may("environments.write");
 
 async function draftOf(name, environments) {
   const key = `harnesses/${name}`, held = drafts.get(key);
@@ -200,7 +200,7 @@ export async function harnesses(main, params) {
   const linked = params[0] === "from" && /^sess_/.test(params[1] || "") && params[2];       // #/harnesses/from/<session>/<folder>
   if (params[0] && !linked) return harness(main, params);
   const [found, environments] = await Promise.all([all("/v1/harnesses", "name"), all("/v1/environments", "name")]);
-  const canWrite = may("harnesses.write"), opens = may("packages.read");
+  const canWrite = may("harnesses.write"), opens = may("harnesses.read");
   add(clear(main), top("Harnesses", "The agents you have. Each is a package you own: write one here, import one, or bring in one an agent wrote in a session.",
     canWrite && [h("button", { class: "quiet", onclick: () => fromSession().catch(fail) }, "From a session"), h("button", { onclick: () => importArchive(found.map(each => each.name)) }, "Import"),
       h("button", { class: "primary", onclick: create }, icon("plus"), "New harness")]),

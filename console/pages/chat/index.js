@@ -14,6 +14,7 @@ import { add, clear, h, icon } from "../../lib/dom.js";
 import { copyText } from "../../lib/files.js";
 import { bytes } from "../../lib/format.js";
 import { SHOWCASE, baseName, dirName, inWork, kindOf } from "../../lib/kinds.js";
+import { small } from "../../lib/screen.js";
 import { keep, kept } from "../../lib/storage.js";
 import { ensureView, filesOf, packagesIn } from "../../lib/work.js";
 import { begin, branch, chats, find, head, own, remove, rewind, save, unfinished } from "./chats.js";
@@ -61,10 +62,10 @@ export async function chat(main, params) {
   const panel = sidePanel({ session: () => current && current.session, refresh: () => listFiles() });
   const composer = makeComposer({ onSend: send, onStop: stop });
   const list = h("div", { class: "rows" }), log = h("div", { class: "log" }), sessionLabel = h("span", { class: "session mono" });
-  const layout = h("div", { class: `chat${kept(LIST, true) ? "" : " nolist"}` });
+  const layout = h("div", { class: `chat${!small() && kept(LIST, true) ? "" : " nolist"}` });       // on a small screen the list is drawn over the chat: it starts closed
   const running = () => turns.findLast(turn => turn && turn.live);
-  const toggleList = () => { keep(LIST, layout.classList.toggle("nolist") === false); };
-  const fresh = () => { location.hash = "#/chat"; };
+  const toggleList = () => { const shown = layout.classList.toggle("nolist") === false; if (!small()) keep(LIST, shown); };
+  const fresh = () => { if (small()) layout.classList.add("nolist"); location.hash = "#/chat"; };
   const listFiles = async () => {
     if (!current || !current.session) return;
     panel.setFiles(await filesOf(current.session));
@@ -178,7 +179,7 @@ export async function chat(main, params) {
     exchange.files = [...changed].filter(path => byPath.has(path)).sort((a, b) => rank(a) - rank(b) || named(a) - named(b) || byPath.get(b).at - byPath.get(a).at).slice(0, TILES);
     save();
     const built = exchange.files.find(path => SHOWCASE.includes(kindOf(path)));
-    if (built && turn.status === "completed" && index === current.exchanges.length - 1) panel.openFile(built);
+    if (built && turn.status === "completed" && index === current.exchanges.length - 1 && !small()) panel.openFile(built);       // beside the chat, where there is room
     redraw(index);
   }
 
@@ -234,7 +235,8 @@ export async function chat(main, params) {
     add(clear(list), chats.map(chat => {
       const label = h("span", {}, chat.title), working = chat === current ? running() : unfinished(chat);
       const tool = (glyph, title, onclick) => h("button", { class: "quiet", title, onclick: event => { event.preventDefault(); onclick(); } }, icon(glyph));
-      return h("a", { href: `#/chat/${chat.id}`, class: chat === current ? "on" : "", title: chat.title, ondblclick: () => rename(chat, label) }, label,
+      return h("a", { href: `#/chat/${chat.id}`, class: chat === current ? "on" : "", title: chat.title, ondblclick: () => rename(chat, label),
+        onclick: () => { if (small()) layout.classList.add("nolist"); } }, label,       // picked: on a small screen the list has done its work
         working && h("i", { class: "working", title: "Working" }), tool("rename", "Rename", () => rename(chat, label)),
         tool("close", "Remove from this browser", () => confirm(`Remove "${chat.title}" from this browser? Work that is running is stopped. Its session stays under Sessions.`, () => {
           const last = chat.exchanges[chat.exchanges.length - 1];
@@ -249,9 +251,10 @@ export async function chat(main, params) {
   const middle = h("div", { class: "middle", ondragover: event => event.preventDefault(),
     ondrop: event => { event.preventDefault(); if (event.dataTransfer && event.dataTransfer.files.length) composer.attach(event.dataTransfer.files); } },
     h("div", { class: "chat-head" },
+      h("button", { class: "quiet square menu", title: "Menu", onclick: () => window.dispatchEvent(new Event("hg-menu")) }, icon("menu")),
       h("button", { class: "quiet square show-list", title: "Show chats", onclick: toggleList }, icon("side")),
       h("button", { class: "quiet square show-list", title: "New chat", onclick: fresh }, icon("plus")),
-      line.node, sessionLabel, h("button", { class: "quiet square", title: "The session's files", onclick: () => panel.toggle() }, icon("panel"))),
+      line.node, sessionLabel, h("button", { class: "quiet square show-files", title: "The session's files", onclick: () => panel.toggle() }, icon("panel"))),
     log, composer.node);
   add(clear(main), add(layout, h("div", { class: "list" }, h("div", { class: "list-head" },
       h("button", { onclick: fresh }, icon("plus"), "New chat"), h("button", { class: "quiet square", title: "Hide chats", onclick: toggleList }, icon("side"))), list),

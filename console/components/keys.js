@@ -11,7 +11,6 @@ import { confirm, dialog, toast } from "./feedback.js";
 import { field, mono, pill } from "./layout.js";
 import { scopes } from "./scopes.js";
 
-const ROW = "display: grid; grid-template-columns: 1.3fr 1fr 1.2fr 100px 1.2fr 90px 80px; gap: 14px; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line);";
 const day = time => new Date(time).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" });
 
 /** Ask for a new key and make it at `path`. `whose` says who it acts as; `made` is given the answer, which holds the key itself, once. */
@@ -38,16 +37,16 @@ export const shownOnce = made => h("div", { id: "new-key", class: "panel", style
  *  key is, and who made it. */
 export function keyRows(keys, path, known, revocable = true) {
   const ended = key => key.expires_at && Date.parse(key.expires_at) <= Date.now();
-  return h("div", { class: "panel", style: "padding: 0; overflow: hidden;" },
-    h("div", { class: "muted small", style: `${ROW} border-top: 0; font-weight: 600;` }, ["Key", "Acts as", "Limited to", "Last day", "Created", "Last used", ""].map(title => h("span", {}, title))),
-    keys.map(key => h("div", { style: ROW },
+  return h("div", { class: "panel listing" },
+    h("div", { class: "row-line keys heads muted small" }, ["Key", "Acts as", "Limited to", "Last day", "Created", "Last used", ""].map(title => h("span", {}, title))),
+    keys.map(key => h("div", { class: "row-line keys" },
       h("div", { style: "min-width: 0;" }, h("div", {}, key.name, " ", ended(key) && pill("ended", "warn")),
         h("div", { class: "muted small mono", title: key.id }, `hg_…${key.hint}`)),
-      h("span", { class: "small", title: key.subject }, named(known, key.subject)),
-      h("span", { class: "muted small" }, key.scopes.length ? key.scopes.join(", ") : "Not limited"),
-      h("span", { class: "muted small" }, key.expires_at ? day(key.expires_at) : "Does not end"),
-      h("span", { class: "muted small", title: key.created_by }, ago(key.created_at), ` by ${named(known, key.created_by)}`),
-      h("span", { class: "muted small" }, key.last_used_at ? ago(key.last_used_at) : "Never"),
+      h("span", { class: "small", title: key.subject, "data-is": "Acts as" }, named(known, key.subject)),
+      h("span", { class: "muted small", "data-is": "Limited to" }, key.scopes.length ? key.scopes.join(", ") : "Not limited"),
+      h("span", { class: "muted small", "data-is": "Last day" }, key.expires_at ? day(key.expires_at) : "Does not end"),
+      h("span", { class: "muted small", title: key.created_by, "data-is": "Created" }, ago(key.created_at), ` by ${named(known, key.created_by)}`),
+      h("span", { class: "muted small", "data-is": "Last used" }, key.last_used_at ? ago(key.last_used_at) : "Never"),
       h("div", { class: "acts" }, revocable && h("button", { class: "quiet danger", onclick: () => confirm(`Revoke ${key.name}? Whatever signs in with it is refused from then on.`,
         async () => { await del(path(key)); again(); }, "Revoke") }, "Revoke")))));
 }

@@ -12,7 +12,9 @@ import { download, pickFile } from "../lib/files.js";
 import { lines } from "../lib/format.js";
 import { again } from "../lib/route.js";
 
-const TABS = ["General", "Resources", "Network", "Variables", "Secrets", "Scripts", "Harnesses"];
+/** The editor's tabs, in order. An edition adds its own, for what it adds to an environment: its label here, and
+ *  what draws it in PARTS, under the label in lower case. */
+export const TABS = ["General", "Resources", "Network", "Variables", "Secrets", "Scripts", "Harnesses"];
 const BLANK = { image: "", harnesses: [], cpus: 2, memory_mb: 4096, pids: 512, tmp_mb: 1024, disk_mb: 10240, timeout_s: 1800,
                 network: { mode: "limited", allow: [], deny: [], package_managers: false }, variables: {}, secrets: {}, scripts: { startup: "" } };
 const at = name => `/v1/environments/${encodeURIComponent(name)}`;
@@ -34,7 +36,7 @@ async function draftOf(name) {
   return drafts.get(key);
 }
 
-const PARTS = {
+export const PARTS = {
   general: (draft, { isNew, changed }) => h("div", { class: "cols" },
     field("Name", h("input", { value: draft.name, readOnly: !isNew, placeholder: "dev", autocomplete: "off",
                                oninput: event => { draft.name = event.target.value.trim(); changed(); } }), "The first part of a model line: environment/harness/provider/model"),

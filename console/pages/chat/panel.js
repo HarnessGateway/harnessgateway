@@ -5,6 +5,7 @@ import { viewer } from "../../components/rich.js";
 import { add, clear, h, icon } from "../../lib/dom.js";
 import { bytes } from "../../lib/format.js";
 import { badgeOf, dirName, inWork } from "../../lib/kinds.js";
+import { small } from "../../lib/screen.js";
 import { keep, kept } from "../../lib/storage.js";
 import { hasSource, preview } from "./preview.js";
 import { viewUrl } from "../../lib/work.js";
@@ -15,7 +16,7 @@ export const badge = path => { const [letters, colour] = badgeOf(path); return h
 
 /** `session()` is the chat's session, or null; `refresh()` reads its files again and gives them to `setFiles`. */
 export function sidePanel({ session, refresh }) {
-  const state = { open: kept(OPEN, true), tab: "files", view: null, mode: "preview", wide: false, filter: "", drawn: null, files: [], more: false };
+  const state = { open: !small() && kept(OPEN, true), tab: "files", view: null, mode: "preview", wide: false, filter: "", drawn: null, files: [], more: false };
   const title = h("span", { class: "title mono" }), body = h("div", { class: "pb" });
   const tool = (glyph, label, onclick, tag = "button") => h(tag, { class: "quiet square", title: label, onclick, ...(tag === "a" && { target: "_blank", rel: "noopener" }) }, icon(glyph));
   const filesTab = h("button", { onclick: async () => { await refresh(); show("files"); } }, "Files"), viewTab = h("button", { onclick: () => show("view") }, "Preview");
@@ -27,12 +28,12 @@ export function sidePanel({ session, refresh }) {
 
   function show(tab, view) {
     Object.assign(state, { open: true, tab }, view && { view, mode: "preview" });
-    keep(OPEN, true);
+    if (!small()) keep(OPEN, true);                // on a small screen it is drawn over the chat, and starts closed
     draw();
   }
   function toggle() {
     state.open = !state.open;
-    keep(OPEN, state.open);
+    if (!small()) keep(OPEN, state.open);
     draw();
   }
   /** What the panel's own bar says and offers for what is shown. */

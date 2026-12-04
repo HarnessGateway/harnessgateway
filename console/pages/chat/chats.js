@@ -20,8 +20,11 @@ export function own() {
 export const save = () => keep(`${KEY}.${whose}`, chats.slice(0, KEPT));
 export const find = id => chats.find(chat => chat.id === id) || null;
 
+/** A chat's id: random, and made the way any page may make one. The console is also opened at a plain http address
+ *  on a local network, where a browser offers a page less than it does over TLS or on its own machine. */
+const newId = () => [...crypto.getRandomValues(new Uint8Array(7))].map(byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 13);
 export function begin(title, model, more = {}) {
-  const chat = { id: crypto.randomUUID().slice(0, 13), title, model, session: null, from: null, note: "", exchanges: [], ...more };
+  const chat = { id: newId(), title, model, session: null, from: null, note: "", exchanges: [], ...more };
   chats.unshift(chat);
   save();
   return chat;

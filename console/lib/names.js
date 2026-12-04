@@ -1,9 +1,9 @@
-// Who a subject is, to a person reading. The platform names whoever made a thing by id (owner, user_…, svc_…), and a
-// page shows a name. The console knows three by itself; an extension that has people says who they are (its
-// edition.js exports `names`). Whoever nobody names is shown as their id.
+// Who a subject is, to a person reading. The platform names whoever made a thing by id (user_…, svc_…), and a page
+// shows a name. The console knows whoever is signed in, and what the platform does by itself; an extension that
+// has more identities says who they are (its edition.js exports `names`). Whoever nobody names is shown as their id.
 import { session } from "./api.js";
 
-const OWN = { owner: "the owner", host: "the host", platform: "the platform" };
+const OWN = { host: "the host", platform: "the platform", setup: "setup" };
 const namers = [];                               // each extension's `names`: () → {id: name}
 
 /** Take an extension's way of naming who is here. */
