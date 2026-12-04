@@ -232,6 +232,8 @@ async def test_signing_in_and_out_are_told_as_changes_and_never_with_a_token(db:
 async def test_the_core_serves_admins_alone_and_any_other_role_waits_for_an_edition_to_say_what_it_allows(platform: Platform):
     """An edition gives roles their meaning. Without one that does (the core by itself, or an edition that was taken
     away), an identity of any other role is refused everything: nobody is ever let do more because less is loaded."""
+    if platform.extensions.give_roles:
+        pytest.skip("an edition that says what each role allows is loaded: this is the core without one")
     async with platform.db.tx(ORG) as conn:
         await platform.identities.create(conn, ORG, kind=identity.USER, name="mel", role="member", by=ADMIN, password=PASSWORD)
         account = await platform.identities.create(conn, ORG, kind=identity.SERVICE_ACCOUNT, name="robot", role="developer", by=ADMIN)
