@@ -16,6 +16,7 @@ KINDS = ("state", "file", "package", "record")             # what is kept, by ki
 KEPT = (*(f"{kind}_byte_seconds" for kind in KINDS), *(f"{kind}_bytes" for kind in KINDS), "storage_byte_seconds",
         "storage_bytes")
 _MIB = 1024 * 1024
+_PERIOD = "(%s::date IS NULL OR day >= %s) AND (%s::date IS NULL OR day < %s)"      # from a day, up to another
 _TODAY = "(now() AT TIME ZONE 'UTC')::date"
 # What an organization keeps now, by kind. A session's state is the chunks its snapshots are made of; a package is
 # its archive and what each install of it laid down; a record is what a turn's request, output, events, and log hold.
@@ -82,12 +83,30 @@ class Usage:
         await self._db.run(None, f"INSERT INTO storage (org_id, day, {columns}) SELECT o.id, {_TODAY}, {held} FROM "
                                  f"orgs o ON CONFLICT (org_id, day) DO UPDATE SET {adds}", [elapsed_s] * len(KINDS))
 
+    async def work(self, org_id: str, *, start: date | None = None, end: date | None = None, after: str | None = None,
+                   limit: int = 1000) -> list[dict[str, Any]]:
+        """The organization's work rows as they are, by id: those after `after`, at most `limit`, from `start` up
+        to, not including, `end`. It is how whoever bills from usage reads all of it, a page at a time."""
+        rows = await self._db.all(org_id, (
+            "SELECT id, kind, day, subject, key_id, environment, runs, cpus, memory_mb, seconds, cpu_seconds, "
+            f"memory_byte_seconds, network_in_bytes, network_out_bytes FROM work WHERE org_id = %s AND {_PERIOD} "
+            "AND (%s::text IS NULL OR id > %s) ORDER BY id LIMIT %s"),
+            [org_id, start, start, end, end, after, after, limit])
+        return [{**row, "day": row["day"].isoformat()} for row in rows]
+
+    async def kept(self, org_id: str, *, start: date | None = None, end: date | None = None) -> list[dict[str, Any]]:
+        """What the organization kept, a row a day, by kind, times how long: oldest first."""
+        columns = ", ".join(f"{kind}_byte_seconds" for kind in KINDS)
+        rows = await self._db.all(org_id, f"SELECT day, {columns} FROM storage WHERE org_id = %s AND {_PERIOD} "
+                                          "ORDER BY day", [org_id, start, start, end, end])
+        return [{**row, "day": row["day"].isoformat()} for row in rows]
+
     async def total(self, org_id: str, *, start: date | None = None, end: date | None = None,
                     subject: str | None = None) -> dict[str, Any]:
         """What the organization's sandboxes did from `start` up to, not including, `end` (its lifetime when
         neither is given), what it kept over that time, by kind, and what it keeps now. With `subject`, the work is
         that identity's alone; what is kept is always the organization's."""
-        period = "(%s::date IS NULL OR day >= %s) AND (%s::date IS NULL OR day < %s)"
+        period = _PERIOD
         work = await self._db.one(org_id, f"SELECT {_WORK} FROM work WHERE org_id = %s AND {period} AND "
                                           "(%s::text IS NULL OR subject = %s)",
                                   [org_id, start, start, end, end, subject, subject])

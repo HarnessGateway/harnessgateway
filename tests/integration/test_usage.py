@@ -152,3 +152,22 @@ async def test_usage_is_read_by_period_and_one_who_reaches_only_their_own_is_sho
         future = (await lead.get("/v1/usage?start=2999-01-01")).json()
         assert (future["cpu_seconds"], future["storage_byte_seconds"], future["start"]) == (0, 0, "2999-01-01")
         assert (await lead.get("/v1/usage?start=soon")).json()["error"]["param"] == "start"
+
+
+async def test_the_rows_themselves_are_read_in_order_a_page_at_a_time_for_whoever_bills_from_them(platform: Platform):
+    """Usage is captured raw so that what it costs can be decided later: an edition reads the rows as they are."""
+    await ready(platform)
+    platform.driver.exit = SandboxExit(True, 0, measured=Measured(2.0, 4e9))
+    first, second = await ran(platform, Principal(ORG, BY)), await ran(platform, Principal(ORG, BY))
+    await housekeep(platform, elapsed_s=10)
+    rows = await platform.usage.work(ORG, limit=2)
+    assert len(rows) == 2 and [row["id"] for row in rows] == sorted(row["id"] for row in rows)
+    rest = await platform.usage.work(ORG, after=rows[-1]["id"], limit=100)
+    every = [*rows, *rest]
+    assert {row["id"] for row in every} >= {first, second} and len(every) == 3      # the two turns, and the install
+    turn = next(row for row in every if row["id"] == first)
+    assert (turn["kind"], turn["subject"], turn["cpus"], turn["cpu_seconds"], turn["day"]) == ("turn", BY, 2, 2.0, datetime.now(UTC).date().isoformat())
+    assert await platform.usage.work(ORG, start=datetime(2999, 1, 1).date()) == [] and await platform.usage.work("org_other") == []
+    kept = await platform.usage.kept(ORG)
+    assert len(kept) == 1 and kept[0]["day"] == datetime.now(UTC).date().isoformat() and kept[0]["package_byte_seconds"] > 0
+    assert set(kept[0]) == {"day", *(f"{kind}_byte_seconds" for kind in KINDS)} and await platform.usage.kept("org_other") == []
