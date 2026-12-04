@@ -224,11 +224,11 @@ class Logins:
         """Whose login this token is: when it is known, has not ended, and its user is active. Otherwise None."""
         if not token.startswith(identity.LOGIN):
             return None
-        row = await self._db.one(None, "SELECT l.org_id, l.identity FROM logins l JOIN identities i ON "
+        row = await self._db.one(None, "SELECT l.org_id, l.identity, i.role FROM logins l JOIN identities i ON "
                                        "i.id = l.identity WHERE l.token_hash = %s AND l.expires_at > now() "
                                        "AND i.active",
                                  [fingerprint(token)])
-        return Principal(row["org_id"], row["identity"]) if row else None
+        return Principal(row["org_id"], row["identity"], role=row["role"]) if row else None
 
     async def end(self, conn: Connection, token: str) -> bool:
         """End a login. Whether there was one."""

@@ -14,7 +14,7 @@ from starlette.routing import Route
 
 from harnessgateway.domain import permission
 from harnessgateway.domain.events import storable
-from harnessgateway.domain.identity import LOGIN
+from harnessgateway.domain.identity import ADMIN, LOGIN
 from harnessgateway.domain.permission import ANYONE, On, allows, everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.errors import Forbidden, Invalid, NotFound, Refused, TooLarge, Unauthorized
@@ -125,12 +125,17 @@ async def permit(platform: Platform, who: Principal, action: str, on: On | None 
     """Refuse unless the caller may do `action` to `on`: the one place that is decided, and every check comes here.
     What someone else made is reached as everyone's (the action with `:all`). The key the caller came with must not
     be limited away from it, and no extension may refuse: each is told the action and exactly what it is done to.
-    Without `on`, the kind as a whole is asked about. Asking what one may do is never limited."""
+    The core itself knows one role, admin, which may do everything: what any other role allows is an edition's to
+    say, and with none loaded that says, it allows nothing. Without `on`, the kind as a whole is asked about. Asking
+    what one may do is never limited."""
     on = on or _kind(action)
     if on.owner is not None and on.owner != who.subject:
         action = everyones(action)
     if action != ANYONE and who.scopes and not allows(who.scopes, action):
         raise Forbidden(f"this API key is limited to {', '.join(who.scopes)}, which does not allow {action}")
+    if action != ANYONE and who.role not in ("", ADMIN) and not platform.extensions.give_roles:
+        raise Forbidden(f"role {who.role} is given what it allows by an edition, and none is loaded: the core serves "
+                        "its admins")
     await platform.extensions.authorize(who, action, on)
 
 

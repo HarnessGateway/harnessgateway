@@ -42,7 +42,7 @@ const RAIL = "hg.nav.rail";                      // whether the sidebar is folde
 const LOGIN = "hgu_";                            // how a login's token begins: what signing in here gives
 let signedIn = false, settingUp = false;
 
-const listed = item => !item.action || may(item.action);
+const listed = item => !item.action || [item.action].flat().some(may);       // a page names its action, or several: any of them lists it
 /** Open or close the drawer the sidebar is on a small screen. */
 const drawer = open => $("shell").classList.toggle("drawn", open);
 

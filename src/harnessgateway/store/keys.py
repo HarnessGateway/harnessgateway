@@ -90,10 +90,11 @@ class Keys:
     async def authenticate(self, text: str) -> Principal | None:
         """Who this key acts as, with the key and what it is limited to; None when it is no key, a revoked one, one
         past its time, or one whose identity is gone or inactive."""
-        row = await self._db.one(None, f"UPDATE keys SET last_used_at = now() WHERE hash = %s AND {LIVE} AND EXISTS "
-                                       "(SELECT 1 FROM identities i WHERE i.id = keys.subject AND i.active) "
-                                       "RETURNING org_id, id, subject, scopes", [fingerprint(text)])
-        return Principal(row["org_id"], row["subject"], row["id"], tuple(row["scopes"])) if row else None
+        row = await self._db.one(None, (
+            f"UPDATE keys SET last_used_at = now() FROM identities i WHERE hash = %s AND {LIVE} "
+            "AND i.id = keys.subject AND i.active RETURNING keys.org_id, keys.id, keys.subject, keys.scopes, i.role"),
+            [fingerprint(text)])
+        return Principal(row["org_id"], row["subject"], row["id"], tuple(row["scopes"]), row["role"]) if row else None
 
     async def get(self, org_id: str, key_id: str) -> Key:
         row = await self._db.one(org_id, f"SELECT {_COLUMNS} FROM keys WHERE org_id = %s AND id = %s",

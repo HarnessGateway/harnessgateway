@@ -227,3 +227,26 @@ async def test_signing_in_and_out_are_told_as_changes_and_never_with_a_token(db:
         ("identities.signed_out", who, who)]
     everything = str(await platform.db.all(None, "SELECT * FROM sample_audit"))
     assert first["token"] not in everything and again["token"] not in everything and PASSWORD not in everything
+
+
+async def test_the_core_serves_admins_alone_and_any_other_role_waits_for_an_edition_to_say_what_it_allows(platform: Platform):
+    """An edition gives roles their meaning. Without one that does (the core by itself, or an edition that was taken
+    away), an identity of any other role is refused everything: nobody is ever let do more because less is loaded."""
+    async with platform.db.tx(ORG) as conn:
+        await platform.identities.create(conn, ORG, kind=identity.USER, name="mel", role="member", by=ADMIN, password=PASSWORD)
+        account = await platform.identities.create(conn, ORG, kind=identity.SERVICE_ACCOUNT, name="robot", role="developer", by=ADMIN)
+    _, its_key = await platform.keys.create(ORG, "robot's", by=ADMIN, subject=account.id)
+    async with public(platform) as http:
+        token = (await http.post("/v1/login", json={"name": "mel", "password": PASSWORD})).json()["token"]
+    for credential, role in ((token, "member"), (its_key, "developer")):
+        async with public(platform, credential) as theirs:
+            me = (await theirs.get("/v1/me")).json()                           # who they are is still answered,
+            assert (me["role"], me["allows"]) == (role, ["me.read"])           # and that they may do nothing else
+            for method, path in (("GET", "/v1/providers"), ("POST", "/v1/responses"), ("GET", "/v1/sessions"), ("POST", "/v1/keys")):
+                refused = await theirs.request(method, path, json={})
+                assert refused.status_code == 403, (path, refused.text)
+                assert refused.json()["error"]["message"] == (f"role {role} is given what it allows by an edition, and none is "
+                                                              "loaded: the core serves its admins")
+    _, admins = await platform.keys.create(ORG, "the admin's", by=ADMIN, subject=ADMIN)
+    async with public(platform, admins) as mine:
+        assert (await mine.get("/v1/providers")).status_code == 200            # an admin is an admin, with any edition or none

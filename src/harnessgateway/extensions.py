@@ -39,6 +39,10 @@ Offered = TypeVar("Offered")
 class Extension:
     name = ""                                  # a resource name: it owns its schema files and its console folder
     version = ""
+    # Whether this extension says what each role allows (its `authorize` decides by a caller's role). With none
+    # loaded that does, the core serves admins alone: an identity of any other role is refused everything but
+    # asking who they are. So nobody is ever let do more because an edition was taken away.
+    gives_roles = False
 
     def drivers(self) -> dict[str, Callable[[Settings], Driver]]:
         """Drivers by name, chosen with HG_DRIVER."""
@@ -134,6 +138,11 @@ class Extensions:
 
     def described(self) -> list[dict[str, str]]:
         return [{"name": extension.name, "version": extension.version} for extension in self._all]
+
+    @property
+    def give_roles(self) -> bool:
+        """Whether any loaded extension says what each role allows."""
+        return any(extension.gives_roles for extension in self._all)
 
     def named(self, name: str) -> Extension | None:
         """The loaded extension of this name; None when there is none. It is how an extension that stands on

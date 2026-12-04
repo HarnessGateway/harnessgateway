@@ -72,6 +72,7 @@ class MarkingSealer:
 
 class Edition(Extension):
     name, version = "sample", "0.1.0"
+    gives_roles = True                         # it says what each caller may do: roles, in miniature
 
     def __init__(self) -> None:
         self.blobs = MemoryBlobs()
