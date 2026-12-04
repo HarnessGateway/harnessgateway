@@ -1,5 +1,5 @@
 #!/bin/sh
-# Updating in place (SPEC.md section 14.3): an installation stopped and started again with the two commands of an
+# Updating in place: an installation stopped and started again with the two commands of an
 # update keeps its data, and a version started on a database a later one changed refuses to start.
 # Run by tests/e2e/run.sh, on the installation tests/e2e/install.sh made.
 set -eu

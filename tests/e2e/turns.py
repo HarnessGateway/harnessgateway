@@ -84,7 +84,8 @@ def content(response, path):
     return call("GET", f"/v1/containers/{container}/files/{files[path]['id']}/content", raw=True)[1] if path in files else None
 
 
-print("platform:", call("GET", "/v1/platform")[1])
+me = call("GET", "/v1/me")[1]
+print("installation:", {name: me[name] for name in ("version", "contract", "sdk", "driver", "isolation", "extensions")})
 status, made = call("PUT", "/v1/providers/live-check", {"apis": {"anthropic": "https://api.example.com"}, "key": "sk-not-a-real-key"})
 check("a provider is added and its key is never shown", status == 200 and made["secrets_set"] == ["key"] and "sk-not" not in json.dumps(made))
 archive = io.BytesIO()
@@ -247,35 +248,38 @@ check("a response's input is listed, and a response can be deleted", status == 2
       and call("DELETE", f"/v1/responses/{n['id']}")[1].get("deleted") and call("GET", f"/v1/responses/{n['id']}")[0] == 404)
 time.sleep(3)
 usage = call("GET", "/v1/usage")[1]
-asked = urllib.request.Request(URL + f"/v1/sessions/{session}", headers={"Authorization": f"Bearer {KEY}"})
-with urllib.request.urlopen(asked, timeout=60) as answer:
-    caller, owned = answer.headers.get("hg-subject"), json.loads(answer.read())
-check("a session names who started it, and every answer names its caller: with the core alone, the owner", caller == "owner" and owned["owner"] == caller, (caller, owned.get("owner")))
-unknown = call("POST", "/v1/keys", {"name": "live-check misspelt", "scopes": ["responses.*", "enviroments.read"]})
-check("a key's scope that matches no action there is is refused, by name", unknown[0] == 400 and "'enviroments.read' matches no action" in unknown[1]["error"]["message"], unknown)
-status, narrow = call("POST", "/v1/keys", {"name": "live-check narrow", "scopes": ["responses.*", "environments.read"], "expires_at": "2099-01-01T00:00:00Z"})
+owned = call("GET", f"/v1/sessions/{session}")[1]
+check("a session names who started it, and the platform says who is calling: with the core alone, its one user, the admin",
+      me["subject"].startswith("user_") and (me["identity"]["kind"], me["role"]) == ("user", "admin") and owned["owner"] == me["subject"],
+      (me.get("subject"), me.get("role"), owned.get("owner")))
+unknown = call("POST", "/v1/keys", {"name": "live-check misspelt", "scopes": ["responses.*", "enviroments.use"]})
+check("a key's scope that matches no action there is is refused, by name", unknown[0] == 400 and "'enviroments.use' matches no action" in unknown[1]["error"]["message"], unknown)
+status, narrow = call("POST", "/v1/keys", {"name": "live-check narrow", "scopes": ["responses.*", "environments.use"], "expires_at": "2099-01-01T00:00:00Z"})
 limited = narrow["key"]
 lacking = call("POST", "/v1/responses", {"model": "live/shell/none/none", "input": "echo not-run"}, key=limited)
-check("running a turn is using what its line names: a key that may not read the harness runs nothing with it",
-      lacking[0] == 403 and "which does not allow harnesses.read" in lacking[1]["error"]["message"], lacking)
+check("running a turn is using what its line names: a key that may not use the harness runs nothing with it",
+      lacking[0] == 403 and "which does not allow harnesses.use" in lacking[1]["error"]["message"], lacking)
 call("DELETE", f"/v1/keys/{narrow['id']}")
-status, narrow = call("POST", "/v1/keys", {"name": "live-check narrow", "scopes": ["responses.*", "environments.read", "harnesses.read"], "expires_at": "2099-01-01T00:00:00Z"})
+status, narrow = call("POST", "/v1/keys", {"name": "live-check narrow", "scopes": ["responses.*", "environments.use", "harnesses.use"], "expires_at": "2099-01-01T00:00:00Z"})
 limited = narrow["key"]
 ran = call("POST", "/v1/responses", {"model": "live/shell/none/none", "input": "echo as-a-limited-key"}, key=limited)[1]
 sessions_made.add(ran.get("metadata", {}).get("hg_session"))
-refused, told = call("GET", "/v1/providers", key=limited), call("GET", "/v1/permissions", key=limited)[1]
+refused, told = call("GET", "/v1/providers", key=limited), call("GET", "/v1/me", key=limited)[1]
 check("a key says who made it and how it ends, and a turn says which key sent it",
-      (narrow.get("created_by"), narrow.get("hint")) == ("owner", limited[-4:]) and turns_of(ran)[0]["key"] == narrow["id"]
+      (narrow.get("created_by"), narrow.get("subject"), narrow.get("hint")) == (me["subject"], me["subject"], limited[-4:]) and turns_of(ran)[0]["key"] == narrow["id"]
       and limited not in json.dumps(call("GET", "/v1/keys")[1]), (narrow.get("created_by"), narrow.get("hint")))
-check("a key acts as the owner within its scopes: it runs a turn, is refused what it is limited away from, is told what it may do, and makes no key",
-      status == 200 and "as-a-limited-key" in said(ran) and refused[0] == 403 and "which does not allow providers.read" in refused[1]["error"]["message"]
-      and told["allows"] == ["environments.read", "harnesses.read", "me.read", "responses.delete", "responses.read", "responses.write"]
-      and (told["subject"], told["key"]) == ("owner", narrow["id"])
+check("a key acts as the identity it belongs to, within its scopes: it runs a turn, is refused what it is limited away from, is told what it may do, and makes no key",
+      status == 200 and "as-a-limited-key" in said(ran) and refused[0] == 403 and "which does not allow providers.use" in refused[1]["error"]["message"]
+      and told["allows"] == ["environments.use", "harnesses.use", "me.read", "responses.delete", "responses.read", "responses.write"]
+      and (told["subject"], told["key"]) == (me["subject"], narrow["id"])
       and call("POST", "/v1/responses", {"model": "live/shell/none/none", "input": "echo more", "previous_response_id": ran["id"]}, key=limited)[0] == 403
       and call("POST", "/v1/keys", {"name": "live-check minted"}, key=limited)[0] == 403, (status, refused, told))
-check("a revoked key is refused", call("DELETE", f"/v1/keys/{narrow['id']}")[1].get("revoked") is True and call("GET", "/v1/permissions", key=limited)[0] == 401)
-check("usage is the organization's processor time, memory, network and storage", usage["cpu_seconds"] > 0 and usage["memory_byte_seconds"] > 0
-      and usage["network_out_bytes"] > 0 and usage["network_in_bytes"] > 0 and usage["storage_bytes"] > 0, usage)
+check("a revoked key is refused", call("DELETE", f"/v1/keys/{narrow['id']}")[1].get("revoked") is True and call("GET", "/v1/me", key=limited)[0] == 401)
+check("usage is what the sandboxes reserved and used (processors, memory, time), the bytes they sent and received, and what is kept, by kind",
+      usage["scope"] == "all" and usage["sandboxes"] > 0 and usage["sandbox_seconds"] > 0 and usage["cpu_reserved_seconds"] > 0
+      and usage["memory_reserved_byte_seconds"] > 0 and usage["cpu_seconds"] > 0 and usage["memory_byte_seconds"] > 0
+      and usage["network_out_bytes"] > 0 and usage["network_in_bytes"] > 0 and usage["storage_bytes"] > 0
+      and all(usage[f"{kind}_bytes"] > 0 for kind in ("state", "package", "record")), usage)
 sessions = call("GET", "/v1/sessions?limit=5")[1]
 check("sessions are listed, most recent first, in pages", len(sessions["data"]) == 5 and sessions["has_more"] and "/shell/" in sessions["data"][0]["model"])
 for session in sessions_made - {None}:

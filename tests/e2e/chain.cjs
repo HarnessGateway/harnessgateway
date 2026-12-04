@@ -22,7 +22,7 @@ const results = [];
     await page.waitForSelector("#signin:not([hidden])");
     const way = page.locator("#signin-ways a.way");
     expect(await way.count() === 1 && await way.textContent() === "Sign in with the sample edition", "the sample edition's sign-in is not offered");
-    expect(await way.getAttribute("href") === "/v1/sample/signin" && await page.isVisible("#key"), "it does not lead away, or the key's field is gone");
+    expect(await way.getAttribute("href") === "/v1/sample/signin" && await page.isVisible("#name") && await page.isVisible("#password"), "it does not lead away, or the console's own way in is gone");
   });
   await check("a credential that arrives in the address signs in, and the address no longer holds it", async () => {
     await page.goto("about:blank");                                // it arrives from elsewhere: the console is loaded anew
@@ -45,7 +45,7 @@ const results = [];
   await check("each extension's page draws what its own route returns", async () => {
     await page.evaluate(() => { location.hash = "#/audit"; });
     await page.waitForSelector("main h1:has-text('Audit')");
-    await page.waitForSelector(".panel .mono:has-text('keys.created')");                        // the first key, made on the host
+    await page.waitForSelector(".panel .mono:has-text('keys.created')");                        // the key these checks came with
     await page.evaluate(() => { location.hash = "#/notes"; });
     await page.waitForSelector("main h1:has-text('Notes')");
     await page.waitForSelector(".panel .mono:has-text('keys.created')");

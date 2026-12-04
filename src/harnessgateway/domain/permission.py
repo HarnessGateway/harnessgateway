@@ -65,7 +65,7 @@ def known(patterns: Sequence[str], actions: Collection[str], what: str) -> None:
     (a misspelt noun), and is said, not kept."""
     for pattern in patterns:
         if not any(_covers(pattern, action) for action in actions):
-            raise Invalid(f"{pattern!r} matches no action of this installation: GET /v1/permissions lists them",
+            raise Invalid(f"{pattern!r} matches no action of this installation: GET /v1/me lists them",
                           param=what)
 
 

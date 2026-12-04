@@ -1,14 +1,17 @@
 // Every page of the console, in a real browser, against a running installation.
 //
-//   HG_URL=http://127.0.0.1:8000 HG_KEY=hg_… node tests/e2e/console.cjs
+//   HG_URL=http://127.0.0.1:8000 HG_NAME=admin HG_PASSWORD=… HG_KEY=hg_… node tests/e2e/console.cjs
 //
+// HG_NAME and HG_PASSWORD are a user's, who signs in as a person does; HG_KEY is an API key of theirs, for what the
+// checks ask of the API beside the browser.
 // It needs Playwright (`npm install playwright`, or NODE_PATH to one) and an image the host can pull with python3
 // in it (HG_IMAGE, default python:3.13-slim). Everything it makes is named console-check-… and removed at the end.
-const { chromium } = require("playwright");
+const { chromium, devices } = require("playwright");
 const fs = require("fs");
 const zlib = require("zlib");
 
 const URL = (process.env.HG_URL || "http://127.0.0.1:8000").replace(/\/$/, ""), KEY = process.env.HG_KEY || "";
+const NAME = process.env.HG_NAME || "", PASSWORD = process.env.HG_PASSWORD || "";
 const IMAGE = process.env.HG_IMAGE || "python:3.13-slim", SHOTS = process.env.HG_SHOTS || "";
 const id = Date.now().toString(36), PROVIDER = `console-check-p${id}`, HARNESS = `console-check-h${id}`, ENVIRONMENT = `console-check-e${id}`;
 const LINE = `${ENVIRONMENT}/${HARNESS}/none/none`, WRITTEN = `console-check-w${id}`;        // a package written in a session
@@ -20,7 +23,7 @@ const api = async (method, path, body) => {
 };
 
 (async () => {
-  if (!KEY) throw new Error("set HG_KEY to an API key of the installation");
+  if (!KEY || !NAME || !PASSWORD) throw new Error("set HG_NAME and HG_PASSWORD to a user's, and HG_KEY to an API key of theirs");
   const browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
   const page = await context.newPage();
@@ -42,7 +45,7 @@ const api = async (method, path, body) => {
   const tab = async label => { await page.click(`.tabs a:has-text("${label}")`); await page.waitForTimeout(200); };
   const labelled = label => `div:has(> label:text-is("${label}")) > input`;
   const picked = async action => { const [chooser] = await Promise.all([page.waitForEvent("filechooser"), action()]); return chooser; };
-  const WHO = (await fetch(`${URL}/v1/platform`, { headers: { Authorization: `Bearer ${KEY}` } })).headers.get("hg-subject");      // as the platform names this key
+  const WHO = (await api("GET", "/v1/me")).subject;       // the identity this user is, as the platform names it
   const stored = () => page.evaluate(who => JSON.parse(localStorage.getItem(`hg.chats.${who}`)), WHO);       // this person's own list of chats, newest first
   const say = async words => {
     const said = await page.locator(".said").count();
@@ -56,19 +59,25 @@ const api = async (method, path, body) => {
   await page.goto(URL + "/");                    // the root leads to the console
   await page.waitForURL(URL + "/console/");
 
-  await check("a wrong key is refused, in words", async () => {
-    await page.fill("#key", "hg_not-a-key");
-    await page.click("#signin button");
-    await page.waitForSelector("#signin-error:has-text('not valid')");
-    expect(await page.isHidden("#shell"), "the console opened without a key");
+  await check("an installation that is set up asks for a name and a password, and a wrong one is refused in words", async () => {
+    await page.waitForSelector("#signin:not([hidden])");
+    expect((await page.textContent("#signin-go")) === "Sign in" && await page.isHidden("#confirm"), "it offers to be set up again");
+    await page.fill("#name", NAME);
+    await page.fill("#password", "not the password");
+    await page.click("#signin-go");
+    await page.waitForSelector("#signin-error:has-text('do not match')");
+    expect(await page.isHidden("#shell"), "the console opened without a sign-in");
   });
-  await check("a key signs in, and is kept in the tab only", async () => {
+  await check("a user signs in with their name and password, and the sign-in is kept in the tab only", async () => {
     await shot("00-sign-in");
-    await page.fill("#key", KEY);
-    await page.click("#signin button");
+    await page.fill("#name", NAME);
+    await page.fill("#password", PASSWORD);
+    await page.click("#signin-go");
     await page.waitForSelector("#shell:not([hidden])");
-    expect(await page.evaluate(() => sessionStorage.getItem("hg.key") && !localStorage.getItem("hg.key")), "the key is not in sessionStorage alone");
-    expect(/^v\d/.test(await page.textContent("#about")), "the platform's version is not shown");
+    const held = await page.evaluate(() => [sessionStorage.getItem("hg.key"), localStorage.getItem("hg.key")]);
+    expect(held[0].startsWith("hgu_") && held[1] === null && !held[0].includes(PASSWORD), "the sign-in is not a token kept in sessionStorage alone");
+    expect(/^v\d/.test(await page.textContent("#about")) && (await page.textContent("#whoami")) === NAME, "who is signed in, and the platform's version, are not shown");
+    expect((await page.locator("#nav a").allTextContents()).join() === "Chat,Providers,Environments,Harnesses,Sessions,Usage,API keys", "the admin's sidebar is not every page");
   });
 
   // providers
@@ -496,11 +505,11 @@ const api = async (method, path, body) => {
   });
 
   // API keys
-  const signInAs = async key => {
-    await page.click("#signout");
-    await page.waitForSelector("#signin:not([hidden])");
-    await page.fill("#key", key);
-    await page.click("#signin button");
+  // A program's key draws the same console as its identity, within the key's limits: it arrives in the address, as a
+  // sign-in made elsewhere does, and the console is drawn from what the platform says that credential may do.
+  const signInAs = async credential => {
+    await page.goto("about:blank");
+    await page.goto(`${URL}/console/#credential=${encodeURIComponent(credential)}`);
     await page.waitForSelector("#shell:not([hidden])");
   };
   const newKey = async (name, more = {}) => {
@@ -520,11 +529,10 @@ const api = async (method, path, body) => {
     expect(other.startsWith("hg_") && other !== KEY, "the new key is not shown");
     await shot("14-api-keys");
     const listed = (await api("GET", "/v1/keys")).data.find(key => key.name === "console-check another key");
-    expect(listed && listed.subject === WHO && listed.scopes.length === 0 && !JSON.stringify(listed).includes(other), "the key is not kept as the owner's, or the API returns it");
+    expect(listed && listed.subject === WHO && listed.scopes.length === 0 && !JSON.stringify(listed).includes(other), "the key is not kept as its maker's, or the API returns it");
     expect(listed.created_by === WHO && listed.hint === other.slice(-4), "the key does not say who made it, or how it ends");
     await page.waitForSelector(`.panel div:has(> div :text("console-check another key")) :text("hg_…${other.slice(-4)}")`);      // how it ends: which key it is
-    expect(await page.locator(".panel span:has-text('by you')").count() >= 1 && await page.locator(".panel span:has-text('by the host')").count() >= 1,
-      "a row does not say who made its key: the person signed in, and whoever set the installation up");
+    expect(await page.locator(".panel span:has-text('by you')").count() >= 2, "a row does not say who made its key: the person signed in");
     made.keys.push(listed.id);
     await go("#/usage"); await go("#/keys");
     await page.waitForSelector(".panel :text('console-check another key')");
@@ -538,8 +546,9 @@ const api = async (method, path, body) => {
     await signInAs(KEY);
   });
   await check("a key limited to some actions lists the pages it may read, offers on them only what it may do, and is refused the rest; revoked, it is refused everything", async () => {
+    const opens = ["environments.read", "harnesses.read", "providers.read"];
     const scopes = ["responses.read", "responses.write", "sessions.read", "sessions.write", "files.read", "files.write", "containers.read",
-      "environments.read", "harnesses.read", "providers.read", "definitions.read"];       // someone who chats, and reads what there is to chat with
+      "environments.use", "harnesses.use", "providers.use", ...opens];                  // someone who chats, and opens what there is to chat with
     await go("#/keys");
     await page.click(".top button:has-text('New key')");
     expect(await page.locator(".dialog [name=scopes]").count() === 0 && await page.locator(".dialog input[name=scope]").count() > 20,
@@ -557,8 +566,8 @@ const api = async (method, path, body) => {
     expect(await page.locator("main button").count() === 0, "someone who may only read providers is offered a way to change them");
     await go("#/harnesses");
     await page.waitForSelector(`.card:has-text("${HARNESS}")`);
-    expect(await page.locator("main button").count() === 0 && await page.locator("main a.card").count() === 0,
-      "someone who reads harnesses, and not packages, is offered a package to open or a harness to make");
+    expect(await page.locator("main button").count() === 0 && await page.locator("main a.card").count() > 0,
+      "someone who may only read harnesses is offered a harness to make, or none to open");
     await go(`#/environments/${ENVIRONMENT}`);
     await page.waitForSelector(".head .pill:has-text('Read only')");
     expect(await page.locator(".head button:has-text('Save')").count() === 0 && await page.locator(".head button:has-text('Delete')").count() === 0
@@ -569,11 +578,11 @@ const api = async (method, path, body) => {
     await go("#/usage");                                                  // a page that is not theirs: the first that is, in its place
     await page.waitForSelector(".composer");
     // Someone who only uses what is built names it in the chat, and is shown nothing of how it is made: not its page, and not what it holds.
-    const using = await api("POST", "/v1/keys", { name: "console-check using key", scopes: scopes.filter(scope => scope !== "definitions.read") });
+    const using = await api("POST", "/v1/keys", { name: "console-check using key", scopes: scopes.filter(scope => !opens.includes(scope)) });
     made.keys.push(using.id);
     await signInAs(using.key);
     const fewer = await page.locator("#nav a").allTextContents();
-    expect(fewer.join() === "Chat,Harnesses,Sessions", `the sidebar of a key that only uses what is built is ${fewer}`);
+    expect(fewer.join() === "Chat,Sessions", `the sidebar of a key that only uses what is built is ${fewer}`);
     const named = await (await fetch(`${URL}/v1/environments/${ENVIRONMENT}`, { headers: { Authorization: `Bearer ${using.key}` } })).json();
     expect(Array.isArray(named.harnesses) && !("image" in named) && !("network" in named) && !("variables" in named), "a key that only names an environment was shown what it holds");
     expect(await page.locator(".line-bar select >> nth=0").locator("option").count() > 0, "the chat offers no environment to someone who may use one");
@@ -581,12 +590,12 @@ const api = async (method, path, body) => {
     const asked = await fetch(`${URL}/v1/usage`, { headers: { Authorization: `Bearer ${narrow}` } });
     expect(asked.status === 403 && (await asked.json()).error.message.includes("which does not allow usage.read"), "a limited key did what it is limited away from");
     await signInAs(KEY);
-    expect((await page.locator("#nav a").allTextContents()).join() === "Chat,Providers,Environments,Harnesses,Sessions,Usage,API keys", "the owner's sidebar is not every page");
+    expect((await page.locator("#nav a").allTextContents()).join() === "Chat,Providers,Environments,Harnesses,Sessions,Usage,API keys", "the admin's sidebar is not every page");
     await go("#/keys");
     await page.click(".panel div:has(> div :text('console-check narrow key')) button:has-text('Revoke')");
     await page.click(".dialog button.primary");
     await page.waitForSelector(".panel :text('console-check narrow key')", { state: "detached" });
-    expect((await fetch(`${URL}/v1/permissions`, { headers: { Authorization: `Bearer ${narrow}` } })).status === 401, "a revoked key still signs in");
+    expect((await fetch(`${URL}/v1/me`, { headers: { Authorization: `Bearer ${narrow}` } })).status === 401, "a revoked key still signs in");
   });
 
   // tidying up, through the console
@@ -621,10 +630,68 @@ const api = async (method, path, body) => {
     await shot("13-chat-setup");
     await page.unroute("**/v1/environments?*");
   });
-  await check("signing out forgets the key", async () => {
+  await check("a user changes their password by giving the one they have, and signs out: the sign-in ends where it was made", async () => {
     await page.click("#signout");
     await page.waitForSelector("#signin:not([hidden])");
-    expect(await page.evaluate(() => sessionStorage.getItem("hg.key")) === null, "the key is still in the tab");
+    await page.fill("#name", NAME);
+    await page.fill("#password", PASSWORD);
+    await page.click("#signin-go");
+    await page.waitForSelector("#shell:not([hidden])");
+    const changed = `${PASSWORD}-changed`, fill = async (current, next) => {
+      await page.click("#change-password");
+      await page.fill(".dialog [name=current]", current); await page.fill(".dialog [name=password]", next); await page.fill(".dialog [name=again]", next);
+      await page.click(".dialog button.primary");
+    };
+    await fill("not the password", changed);
+    await toast("do not match");                                          // the dialog stays, and says why
+    errors.splice(errors.findIndex(error => /\b403\b/.test(error)), 1);    // that refusal was asked for: it is no page's error
+    await page.click(".dialog button.quiet:has-text('Cancel')");
+    await fill(PASSWORD, changed);
+    await toast("Your password is changed");
+    await fill(changed, PASSWORD);                                        // and back, for whoever runs these checks again
+    await toast("Your password is changed");
+    const token = await page.evaluate(() => sessionStorage.getItem("hg.key"));
+    await page.click("#signout");
+    await page.waitForSelector("#signin:not([hidden])");
+    expect(await page.evaluate(() => sessionStorage.getItem("hg.key")) === null, "the sign-in is still in the tab");
+    expect((await fetch(`${URL}/v1/me`, { headers: { Authorization: `Bearer ${token}` } })).status === 401, "the sign-in still works after signing out");
+  });
+  await check("the sidebar folds to a rail of icons, and stays folded", async () => {
+    await signInAs(KEY);
+    const wide = () => page.evaluate(() => document.querySelector("nav").offsetWidth);
+    expect(await wide() === 216 && await page.isVisible('#nav a[title="Usage"] span'), "the sidebar is not open, with its labels");
+    await page.click("#nav-toggle");
+    expect(await wide() === 60 && await page.isHidden('#nav a[title="Usage"] span') && await page.isHidden("nav .brand .name"), "it does not fold to its icons");
+    await page.reload();
+    await page.waitForSelector("#shell.rail:not([hidden])");
+    await page.click('#nav a[title="Usage"]');
+    await page.waitForSelector(".stats .stat");
+    expect(await wide() === 60 && page.url().endsWith("#/usage"), "it does not stay folded, or its icons lead nowhere");
+    await page.click("#nav-toggle");
+    expect(await wide() === 216, "it does not open again");
+  });
+  await check("on a phone there is one thing at a time: the sidebar is a drawer, every page fits, and nothing spills sideways", async () => {
+    const phone = await (await browser.newContext({ ...devices["iPhone 13"] })).newPage();
+    phone.on("pageerror", error => errors.push(`on a phone: ${error.message}`));
+    const spills = () => phone.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+    const drawn = () => phone.evaluate(() => document.querySelector("nav").getBoundingClientRect().right > 0);
+    await phone.goto(`${URL}/console/`);
+    await phone.fill("#name", NAME);
+    await phone.fill("#password", PASSWORD);
+    await phone.click("#signin-go");
+    await phone.waitForSelector("#shell:not([hidden]) main");
+    await phone.waitForTimeout(600);
+    expect(!(await drawn()) && !(await spills()), "the sidebar is open over the page, or the page spills");
+    for (const [label, shows] of [["Providers", ".top"], ["Environments", ".cards .card"], ["Harnesses", ".cards .card"], ["Sessions", ".top"], ["Usage", ".stats .stat"], ["API keys", ".top"]]) {
+      await phone.evaluate(() => window.dispatchEvent(new Event("hg-menu")));
+      await phone.waitForFunction(() => document.querySelector("nav").getBoundingClientRect().left === 0);
+      await phone.click(`#nav a[title="${label}"]`);
+      await phone.waitForSelector(`main:not(.full) ${shows}`);
+      await phone.waitForFunction(() => document.querySelector("nav").getBoundingClientRect().right <= 0);
+      expect(!(await spills()) && (await phone.textContent("#bar-title")) === label && !(await drawn()), `${label} does not fit a phone, under a bar that names it`);
+    }
+    if (SHOTS) await phone.screenshot({ path: `${SHOTS}/15-phone.png` });
+    await phone.context().close();
   });
   await check("no page raised an error", async () => expect(errors.length === 0, errors.join(" | ")));
 

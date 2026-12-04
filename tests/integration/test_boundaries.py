@@ -122,8 +122,8 @@ async def test_a_turns_secret_is_sealed_one_way_and_nothing_sealed_another_way_i
     await platform.once.say("authority", KeySealer(platform.settings.secret_key).seal('["a certificate", "its key"]', "platform", "authority"))
     with pytest.raises(ValueError, match="not sealed for the runner"):
         await platform.authority()
-    for gone in ("reseal", "resealed"):                        # and nothing seals again what an earlier version sealed: 3.0.0 is
-        assert not hasattr(platform.resources, gone) and not hasattr(platform.once, gone)      # installed fresh
+    for gone in ("reseal", "resealed"):                        # and nothing seals again what another version sealed: a
+        assert not hasattr(platform.resources, gone) and not hasattr(platform.once, gone)      # major version is installed fresh
 
 
 async def test_every_check_names_what_is_done_and_what_it_is_done_to_and_a_list_holds_only_what_passes(db: Database, tmp_path: Path):

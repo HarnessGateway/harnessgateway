@@ -23,7 +23,6 @@ async def main() -> None:
 
 asyncio.run(main())
 EMPTY
-key=$(uv run harnessgateway init | awk 'END {print $NF}')
 uv run harnessgateway runner > "$data/runner.log" 2>&1 &
 runner=$!
 HG_PROXY_KEY= uv run harnessgateway api > "$data/api.log" 2>&1 &           # the API is given no proxy key
@@ -31,4 +30,7 @@ server=$!
 stopped() { code=$?; kill "$server" "$runner" 2>/dev/null || true; wait "$server" "$runner" 2>/dev/null || true; [ "$code" = 0 ] || tail -30 "$data/api.log" "$data/runner.log"; rm -rf "$data"; exit "$code"; }
 trap stopped EXIT INT TERM
 for _ in $(seq 60); do curl -fsS -o /dev/null "http://127.0.0.1:$port/readyz" 2>/dev/null && break; sleep 0.5; done
+field() { python3 -c "import json, sys; print(json.load(sys.stdin)['$1'])"; }      # set up as its first visitor would, then a key
+token=$(curl -fsS -X POST -H "Content-Type: application/json" "http://127.0.0.1:$port/v1/setup" -d '{"name": "admin", "password": "a-chain-of-extensions"}' | field token)
+key=$(curl -fsS -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" "http://127.0.0.1:$port/v1/keys" -d '{"name": "chain"}' | field key)
 HG_URL="http://127.0.0.1:$port" HG_KEY="$key" node tests/e2e/chain.cjs

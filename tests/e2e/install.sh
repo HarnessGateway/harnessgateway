@@ -1,6 +1,7 @@
 #!/bin/sh
-# Installs the platform as SPEC.md section 14.2 says: from the image alone, with four commands, into the folder
-# HG_E2E_DIR. Leaves the first API key there, as `key`. Run by tests/e2e/run.sh, which removes the installation.
+# Installs the platform as its README says: from the image alone, with three commands, into the folder HG_E2E_DIR,
+# and sets it up as its first visitor would. Leaves there the admin's name and password (`name`, `password`) and an
+# API key of theirs (`key`). Run by tests/e2e/run.sh, which removes the installation.
 set -eu
 image=${HG_E2E_IMAGE:?} port=${HG_E2E_PORT:?}
 cd "${HG_E2E_DIR:?}"
@@ -31,17 +32,35 @@ docker compose up --detach --wait --quiet-pull > up.log 2>&1 || { tail -5 up.log
 curl -fsS "http://127.0.0.1:$port/readyz" | grep -q '"ready"' || fail "it is up and says it is not ready"
 pass "docker compose up --wait returns when the platform can work"
 
-said=$(docker compose exec -T api harnessgateway init </dev/null)
-key=$(printf '%s\n' "$said" | awk 'END {print $NF}')
-case "$key" in hg_*) ;; *) fail "init did not print a key: $said" ;; esac
+# A new installation is set up once, by whoever opens it first: they choose a name and a password, and are its admin.
+url="http://127.0.0.1:$port"
+json() { python3 -c "import json, sys; print(json.load(sys.stdin)$1)"; }
+post() { curl -sS -X POST -H "Content-Type: application/json" "$@"; }
+[ "$(curl -fsS "$url/v1/setup" | json '["needed"]')" = True ] || fail "a new installation does not say it has to be set up"
+password=$(python3 -c "import secrets; print(secrets.token_urlsafe(12))")
+login=$(post "$url/v1/setup" -d "{\"name\": \"admin\", \"password\": \"$password\"}")
+token=$(printf '%s' "$login" | json '["token"]')
+case "$token" in hgu_*) ;; *) fail "setting up did not sign the first user in: $login" ;; esac
+[ "$(printf '%s' "$login" | json '["identity"]["role"]')" = admin ] || fail "the first user is not the admin: $login"
+[ "$(curl -fsS "$url/v1/setup" | json '["needed"]')" = False ] || fail "it still says it has to be set up"
+again=$(post -o /dev/null -w '%{http_code}' "$url/v1/setup" -d '{"name": "second", "password": "another-password"}')
+[ "$again" = 409 ] || fail "it was set up a second time: $again"
+pass "the first visit sets the installation up, once: its first user chooses a name and a password, and is its admin"
+wrong=$(post -o /dev/null -w '%{http_code}' "$url/v1/login" -d '{"name": "admin", "password": "not the password"}')
+[ "$wrong" = 401 ] || fail "a wrong password was not refused: $wrong"
+key=$(post -H "Authorization: Bearer $token" "$url/v1/keys" -d '{"name": "end to end"}' | json '["key"]')
+case "$key" in hg_*) ;; *) fail "the admin could not make an API key" ;; esac
 printf '%s' "$key" > key
-pass "init gives the defaults and prints the first API key"
-docker compose exec -T api harnessgateway init </dev/null | grep -q "Already set up" || fail "a second init made a second key"
-other=$(docker compose exec -T api harnessgateway init --new-key </dev/null | awk 'END {print $NF}')
-[ "$other" != "$key" ] && case "$other" in hg_*) ;; *) fail "init --new-key made no key" ;; esac
-pass "a second init makes no second key, and --new-key is the way back in"
-! docker compose logs api runner 2>/dev/null | grep -q "$key" || fail "the first key is in a log"
-pass "the key is in no log"
+pass "the admin signs in with them, and makes an API key for a program"
+# A lost password is reset on the host: a new one is printed once, and every sign-in of theirs ends.
+password=$(docker compose exec -T api harnessgateway password admin </dev/null | awk 'END {print $NF}')
+[ "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$url/v1/me")" = 401 ] || fail "a sign-in outlived its password"
+token=$(post "$url/v1/login" -d "{\"name\": \"admin\", \"password\": \"$password\"}" | json '["token"]')
+case "$token" in hgu_*) ;; *) fail "the password printed on the host does not sign in" ;; esac
+printf 'admin' > name; printf '%s' "$password" > password
+pass "a lost password is reset on the host: the new one signs in, and the sign-ins before it have ended"
+! docker compose logs api runner proxy 2>/dev/null | grep -q -e "$key" -e "$password" -e "$token" || fail "a key, a password, or a sign-in's token is in a log"
+pass "no key, password, or sign-in token is in any log"
 
 # Each part holds what its work needs, and the API, which callers reach, holds nothing a sandbox needs.
 docker compose exec -T api sh -c '[ ! -e /var/run/docker.sock ] && [ ! -e /data/folders ] && [ -z "$HG_PROXY_KEY" ] && ! touch /probe 2>/dev/null && ! docker ps >/dev/null 2>&1' \
@@ -51,7 +70,7 @@ docker compose exec -T proxy sh -c '[ "$(id -u)" = 10000 ] && [ -z "${HG_SECRET_
   || fail "the proxy is root, or holds the sealing key or the database's address"
 pass "the API has no socket, no folder of a sandbox's, and no proxy key; the runner alone has them; the proxy has neither database nor sealing key"
 
-about=$(curl -fsS -H "Authorization: Bearer $key" "http://127.0.0.1:$port/v1/platform")
+about=$(curl -fsS -H "Authorization: Bearer $key" "$url/v1/me")
 printf '%s' "$about" | grep -q '"extensions": *\[\]' || fail "the core's image loaded an extension: $about"
 printf '%s' "$about" | grep -q "\"version\": *\"$(docker run --rm "$image" harnessgateway --version)\"" || fail "the platform is not the image's version: $about"
 pass "the installation is the core, at the image's version, with no extension"

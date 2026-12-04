@@ -4,7 +4,7 @@ each one inside the transaction that makes it, so a record of it is kept with it
 from dataclasses import dataclass, field
 from typing import Any
 
-HOST = "host"                                  # who made a change `harnessgateway init` makes: someone on the host
+HOST = "host"                                  # who made a change a command on the host makes (`password`)
 PLATFORM = "platform"                          # who made a change the platform makes by itself, when it starts
 
 

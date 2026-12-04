@@ -1,6 +1,6 @@
 #!/bin/sh
-# Every end-to-end check, on an installation made for them: the image is built from this tree, installed as
-# SPEC.md section 14.2 says (the image and four commands, nothing from the repository), checked, and removed.
+# Every end-to-end check, on an installation made for them: the image is built from this tree, installed as the
+# README says (the image and three commands, nothing from the repository), checked, and removed.
 #
 #   tests/e2e/run.sh
 #
@@ -26,6 +26,7 @@ docker build --quiet --build-arg "HG_IMAGE=$HG_E2E_IMAGE" --tag "$HG_E2E_IMAGE" 
 echo "== installing from the image alone"
 tests/e2e/install.sh
 export HG_URL="http://127.0.0.1:$HG_E2E_PORT" HG_KEY="$(cat "$HG_E2E_DIR/key")"
+export HG_NAME="$(cat "$HG_E2E_DIR/name")" HG_PASSWORD="$(cat "$HG_E2E_DIR/password")"
 echo "== real turns, in real containers"
 python3 tests/e2e/turns.py
 echo "== every page of the console, in a real browser"
