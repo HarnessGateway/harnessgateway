@@ -89,6 +89,14 @@ class Identities:
             [org_id, name])).fetchone()
         return Identity(**row) if row else None
 
+    async def with_email(self, conn: Connection, org_id: str, email: str) -> Identity | None:
+        """The organization's identity with this email address, however it is written: the oldest, when several
+        have it. It is how an edition ties someone its identity provider names to who they are here."""
+        row = await (await conn.execute(
+            f"SELECT {_COLUMNS} FROM identities WHERE org_id = %s AND lower(email) = lower(%s) ORDER BY id LIMIT 1",
+            [org_id, email])).fetchone()
+        return Identity(**row) if row else None
+
     async def all(self, conn: Connection, org_id: str, *, kind: str | None = None) -> list[Identity]:
         """The organization's identities, oldest first; with `kind`, those of that kind."""
         rows = await (await conn.execute(

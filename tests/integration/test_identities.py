@@ -135,6 +135,9 @@ async def test_identities_are_kept_whole_and_told_apart_by_name(platform: Platfo
                                                 email="grace@example.com", password=PASSWORD)
         assert (made.name, made.email, made.has_password, made.active, made.created_by) == ("Grace", "grace@example.com", True, True, ADMIN)
         assert (await platform.identities.find(conn, ORG, "grace")).id == made.id
+        assert (await platform.identities.with_email(conn, ORG, "GRACE@example.com")).id == made.id      # however it is written
+        assert await platform.identities.with_email(conn, ORG, "nobody@example.com") is None
+        assert await platform.identities.with_email(conn, "org_other", "grace@example.com") is None      # another's is its own
         assert [each.name for each in await platform.identities.all(conn, ORG, kind=identity.USER)] == ["admin", "Grace"]
     for taken in ("grace", "GRACE", "admin"):
         try:
