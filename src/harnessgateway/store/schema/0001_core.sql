@@ -4,12 +4,41 @@
 CREATE TABLE orgs (
     id          text PRIMARY KEY,
     name        text NOT NULL,
+    given_at    timestamptz,                    -- when it was given what an organization starts with; NULL: not yet
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- API keys. Only a hash of a key is kept, with its last characters: by those, someone who finds a key knows which
--- it is. A key acts as someone (the installation's owner, unless an edition has other people), says who made it,
--- and may be limited: to the patterns of actions in its scopes (none: it is not limited), and until a time.
+-- Identities: who or what acts. A user is a human, who signs in with a name and a password (kept as an Argon2 hash)
+-- or however an edition signs people in. A service account is not, and acts only through API keys. Each has a role.
+-- The core has one user, its admin, made when the installation is set up.
+CREATE TABLE identities (
+    id            text PRIMARY KEY,               -- user_… or svc_…: the id says which kind it is
+    org_id        text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
+    kind          text NOT NULL CHECK (kind IN ('user', 'service_account')),
+    name          text NOT NULL CHECK (name <> ''),
+    email         text,
+    role          text NOT NULL,
+    password      text,                           -- its hash; NULL: this identity signs in with none
+    failures      integer NOT NULL DEFAULT 0,     -- wrong passwords since the last right one
+    locked_until  timestamptz,                    -- until when no password is tried at all
+    active        boolean NOT NULL DEFAULT true,
+    created_by    text NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX identities_name ON identities (org_id, lower(name));
+
+-- A login: what a user who signed in holds. Only a hash of its token is kept, with whose it is and when it ends.
+CREATE TABLE logins (
+    token_hash  text PRIMARY KEY,
+    org_id      text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
+    identity    text NOT NULL REFERENCES identities (id) ON DELETE CASCADE,
+    expires_at  timestamptz NOT NULL
+);
+CREATE INDEX logins_identity ON logins (identity);
+
+-- API keys: programmatic access. Only a hash of a key is kept, with its last characters: by those, someone who finds
+-- a key knows which it is. A key belongs to one identity (`subject`), of either kind, and acts as it; it says who
+-- made it, and may be limited: to the patterns of actions in its scopes (none: it is not limited), and until a time.
 CREATE TABLE keys (
     id            text PRIMARY KEY,
     org_id        text NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,

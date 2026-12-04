@@ -43,3 +43,9 @@ class Conflict(Refused):
 class TooLarge(Refused):
     status = 413
     type = "request_too_large"
+
+
+class Throttled(Refused):
+    """Too much was asked too fast: ask again later."""
+    status = 429
+    type = "rate_limit_error"
