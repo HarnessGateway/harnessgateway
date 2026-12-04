@@ -120,6 +120,9 @@ class Database:
         self._pool: AsyncConnectionPool[Connection] = AsyncConnectionPool(
             url, min_size=1, max_size=max_size, open=False, kwargs={"row_factory": dict_row})
         self._hearing = Hearing(url)
+        # The role a transaction on one organization's rows runs as; None: the role the platform connects as. An
+        # edition with many organizations names one here when it starts, and writes its row-level policies for it.
+        self.tenant_role: str | None = None
 
     async def open(self) -> None:
         await self._pool.open(wait=True)
@@ -132,10 +135,14 @@ class Database:
     async def tx(self, org_id: str | None = None) -> AsyncIterator[Connection]:
         """A transaction. When it is on one organization's rows it carries that organization's id as the setting
         `hg.org_id`: the core's own queries name the organization in every WHERE, and an edition with many
-        organizations adds row-level policies on this setting as a second wall."""
+        organizations adds row-level policies on this setting as a second wall. Its policies are written for a
+        role of its own (`tenant_role`), which such a transaction runs as; the platform's own work, on nobody's
+        rows in particular, runs as the role it connects as."""
         async with self._pool.connection() as conn, conn.transaction():
             if org_id is not None:
                 await conn.execute("SELECT set_config('hg.org_id', %s, true)", [org_id])
+                if self.tenant_role is not None:
+                    await conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(self.tenant_role)))
             yield conn
 
     async def one(self, org_id: str | None, query: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:

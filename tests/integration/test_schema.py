@@ -45,3 +45,26 @@ async def test_a_database_a_later_version_changed_is_refused_and_an_owner_that_i
     assert await db.migrate([(CORE, later)]) == []                                       # the edition is gone, and its tables stay:
     assert ("sample", "0001_edition.sql") in await owned(db)                             # going back to the core is allowed
     assert await db.all(None, "SELECT count(*) AS rows FROM sample_audit") == [{"rows": 0}]
+
+
+async def test_a_transaction_on_one_organizations_rows_runs_as_the_role_an_edition_names(db: Database):
+    """An edition with many organizations adds row-level policies as a second wall. They hold only for a role they
+    are written for, so a transaction on one organization's rows is run as the role the edition names, and the
+    platform's own work, which is on nobody's rows in particular, is not."""
+    await db.run(None, """DO $$ BEGIN CREATE ROLE hg_test_tenant NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+        CREATE TABLE things (org_id text NOT NULL, said text NOT NULL);
+        GRANT USAGE ON SCHEMA public TO hg_test_tenant;
+        GRANT ALL ON things TO hg_test_tenant;
+        ALTER TABLE things ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY own ON things TO hg_test_tenant USING (org_id = current_setting('hg.org_id', true));
+        INSERT INTO things VALUES ('org_a', 'a''s'), ('org_b', 'b''s');""")
+    assert len(await db.all("org_a", "SELECT said FROM things")) == 2      # no role is named: the core's own WHERE is the wall
+    db.tenant_role = "hg_test_tenant"
+    assert await db.all("org_a", "SELECT said FROM things") == [{"said": "a's"}]
+    assert await db.all("org_b", "SELECT said FROM things WHERE org_id = 'org_a'") == []      # a query that forgot whose
+    assert len(await db.all(None, "SELECT said FROM things")) == 2         # the platform's own work sees every row
+    with pytest.raises(Exception, match="row-level security"):
+        await db.run("org_a", "INSERT INTO things VALUES ('org_b', 'planted')")
+    async with db.tx("org_a") as conn:                                     # and the role ends with its transaction
+        await conn.execute("SELECT 1")
+    assert len(await db.all(None, "SELECT said FROM things")) == 2
