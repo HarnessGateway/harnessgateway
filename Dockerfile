@@ -30,4 +30,4 @@ LABEL org.opencontainers.image.title="harnessgateway" \
       org.opencontainers.image.source="https://github.com/HarnessGateway/harnessgateway" \
       org.opencontainers.image.licenses="Apache-2.0"
 EXPOSE 8000 8001 8080
-CMD ["harnessgateway", "serve"]
+CMD ["harnessgateway", "--help"]

@@ -3,5 +3,5 @@
 #
 #   docker compose --project-directory . -f src/harnessgateway/compose.yaml -f compose.dev.yaml up --build --wait
 services:
-  serve:
-    build: .
+  runner:
+    build: .                                   # built once, as harnessgateway:dev: the API and the proxy run the same image
