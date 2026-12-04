@@ -1,15 +1,11 @@
-"""What ships: the packages are the platform's and follow it, and the environment is given once, with the first key,
-and is the organization's from then on."""
-
-import os
-from pathlib import Path
+"""What ships: the packages are the platform's and follow it, and the environment is given once, when the
+organization is new, and is the organization's from then on."""
 
 from harnessgateway import defaults
+from harnessgateway.domain.change import PLATFORM
 from harnessgateway.domain.line import Line
 from harnessgateway.platform import Platform
-from harnessgateway.serve import init, opened
-from harnessgateway.store.db import Database
-from harnessgateway.testing import package, settings_for
+from harnessgateway.testing import package
 from tests.integration.conftest import BY, ORG, run
 
 SHIPS = ["harness-package-builder", "shell"]
@@ -44,15 +40,11 @@ async def test_the_packages_that_ship_follow_the_platform_and_one_that_is_unchan
     assert again == {name: each.spec["digest"] for name, each in given.items()}        # each is this version's again
 
 
-async def test_setup_gives_the_environment_with_the_first_key_and_never_again(db: Database, tmp_path: Path):
-    settings = settings_for(os.environ["HG_TEST_DATABASE_URL"], tmp_path)
-    key = await init(settings)
-    assert key is not None and key.startswith("hg_")
-    async with opened(settings) as platform:
-        assert [each.name for each in await platform.resources.all(ORG, "harnesses")] == SHIPS
-        await platform.resources.delete(ORG, "environments", "default", by=BY)    # it is the organization's: it may remove it
-    assert await init(settings) is None                                    # already set up
-    assert (await init(settings, new_key=True)) not in (None, key)         # another key, and nothing else
-    async with opened(settings) as platform:
-        assert await platform.resources.all(ORG, "environments") == []     # an environment is given once
-        assert await platform.orgs.all() == [ORG]
+async def test_a_new_organization_is_given_what_it_starts_with_once_and_it_is_its_own_from_then_on(fresh: Platform):
+    assert await defaults.given(fresh, ORG, by=PLATFORM) is True                 # as the runner does when it starts
+    assert [each.name for each in await fresh.resources.all(ORG, "harnesses")] == SHIPS
+    await fresh.resources.delete(ORG, "environments", "default", by=BY)        # it is the organization's: it may remove it
+    assert await defaults.given(fresh, ORG, by=PLATFORM) is False                # every later start gives nothing
+    assert await fresh.resources.all(ORG, "environments") == []                  # an environment is given once
+    assert await fresh.orgs.all() == [ORG]
+    assert await defaults.given(fresh, "org_nowhere", by=PLATFORM) is False      # and nothing is given to what is not there

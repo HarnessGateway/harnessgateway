@@ -23,7 +23,7 @@ from tests.integration.conftest import BY, LINE, ORG
 @pytest.fixture
 async def http(platform: Platform) -> AsyncIterator[httpx.AsyncClient]:
     running = asyncio.create_task(Runner(platform, heartbeat_s=0.2).run())
-    _, key = await platform.keys.create(ORG, "tests", by=BY)
+    _, key = await platform.keys.create(ORG, "tests", by=BY, subject=BY)
     transport = httpx.ASGITransport(app=public_app(platform))
     async with httpx.AsyncClient(transport=transport, base_url="http://hg", timeout=30,
                                  headers={"Authorization": f"Bearer {key}"}) as client:
@@ -39,11 +39,11 @@ async def setup(http: httpx.AsyncClient) -> None:
 
 async def test_every_route_needs_a_key_and_a_refusal_is_the_openai_error_envelope(http: httpx.AsyncClient):
     for headers in ({"Authorization": "Bearer hg_wrong"}, {"Authorization": ""}):
-        refused = await http.get("/v1/platform", headers=headers)
+        refused = await http.get("/v1/me", headers=headers)
         assert refused.status_code == 401 and refused.json()["error"]["code"] == "invalid_api_key"
     assert (await http.get("/healthz", headers={"Authorization": ""})).json() == {"status": "ok"}
     assert (await http.get("/readyz", headers={"Authorization": ""})).json() == {"status": "ready"}
-    about = (await http.get("/v1/platform")).json()
+    about = (await http.get("/v1/me")).json()
     assert about["isolation"] == "none" and len(about["extensions"]) == len(extensions_under_test())      # none, for the core alone
     wrong = (await http.post("/v1/responses", json={"model": LINE, "input": "x", "temperatur": 1})).json()["error"]
     assert (wrong["type"], wrong["param"]) == ("invalid_request_error", "temperatur")
@@ -192,9 +192,9 @@ async def test_sessions_are_their_requests_and_responses_and_usage_is_the_organi
     assert (await http.get(f"/v1/sessions/{session}")).status_code == 404
     another = (await http.post("/v1/keys", json={"name": "my app"})).json()
     theirs = {"Authorization": f"Bearer {another['key']}"}
-    assert len((await http.get("/v1/keys")).json()["data"]) == 2 and (await http.get("/v1/platform", headers=theirs)).status_code == 200
+    assert len((await http.get("/v1/keys")).json()["data"]) == 2 and (await http.get("/v1/me", headers=theirs)).status_code == 200
     assert (await http.delete(f"/v1/keys/{another['id']}")).json()["revoked"]
-    assert (await http.get("/v1/platform", headers=theirs)).status_code == 401
+    assert (await http.get("/v1/me", headers=theirs)).status_code == 401
 
 
 async def test_a_link_opens_a_sessions_files_to_a_browser_sandboxed_and_for_a_time(http: httpx.AsyncClient, platform: Platform, monkeypatch: pytest.MonkeyPatch):

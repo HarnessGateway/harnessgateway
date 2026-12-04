@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 from harnessgateway.domain import permission
 from harnessgateway.domain.change import Change
-from harnessgateway.domain.principal import OWNER, Principal
+from harnessgateway.domain.principal import Principal
 from harnessgateway.errors import Invalid, NotFound
 from harnessgateway.ids import fingerprint, new_api_key, new_id
 from harnessgateway.store.db import Connection, Database, Tell
@@ -67,10 +67,10 @@ class Keys:
         self._db = db
         self._tell = tell
 
-    async def create(self, org_id: str, name: object, *, by: str, subject: str = OWNER, expires_at: object = None,
+    async def create(self, org_id: str, name: object, *, by: str, subject: str, expires_at: object = None,
                      scopes: object = None) -> tuple[Key, str]:
-        """Make a key that acts as `subject`: the installation's owner, unless an edition has other people. `by` is
-        who makes it. Returns its record and the key itself, which is never available again."""
+        """Make a key that belongs to the identity `subject`, of either kind, and acts as it. `by` is who makes it.
+        Returns its record and the key itself, which is never available again."""
         if not isinstance(name, str) or not 0 < len(name) <= 200:
             raise Invalid("name is 1 to 200 characters: what the key is for", param="name")
         limits, ends = permission.checked(scopes if scopes is not None else [], "scopes"), _moment(expires_at)
@@ -88,9 +88,10 @@ class Keys:
         return key, text
 
     async def authenticate(self, text: str) -> Principal | None:
-        """Who this key acts as, with the key and what it is limited to; None when it is no key, a revoked one, or
-        one past its time."""
-        row = await self._db.one(None, f"UPDATE keys SET last_used_at = now() WHERE hash = %s AND {LIVE} "
+        """Who this key acts as, with the key and what it is limited to; None when it is no key, a revoked one, one
+        past its time, or one whose identity is gone or inactive."""
+        row = await self._db.one(None, f"UPDATE keys SET last_used_at = now() WHERE hash = %s AND {LIVE} AND EXISTS "
+                                       "(SELECT 1 FROM identities i WHERE i.id = keys.subject AND i.active) "
                                        "RETURNING org_id, id, subject, scopes", [fingerprint(text)])
         return Principal(row["org_id"], row["subject"], row["id"], tuple(row["scopes"])) if row else None
 

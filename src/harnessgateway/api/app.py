@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
-from harnessgateway.api import console, containers, files, organization, resources, responses, sessions, views
+from harnessgateway.api import console, containers, files, identity, organization, resources, responses, sessions, views
 from harnessgateway.api.http import Api, answered, parse_object, read_body
 from harnessgateway.domain.egress import Connection
 from harnessgateway.errors import Invalid, NotFound, Unauthorized
@@ -57,7 +57,7 @@ def public_app(platform: Platform) -> Starlette:
 
     own = [Route("/healthz", healthz), Route("/readyz", readyz),
            *responses.routes(api), *files.routes(api), *containers.routes(api), *views.routes(api),
-           *resources.routes(api), *sessions.routes(api), *organization.routes(api),
+           *resources.routes(api), *sessions.routes(api), *organization.routes(api), *identity.routes(api),
            *(console.routes(platform.extensions.console()) if platform.settings.console else ())]
     return Starlette(routes=_added(own, platform.extensions.routes(api)))
 

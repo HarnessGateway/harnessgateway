@@ -58,7 +58,7 @@ class Extension:
         return None
 
     async def start(self, platform: "Platform") -> None:
-        """Called once the schema is up to date and before anything is served, in `serve` and in `init`: where an
+        """Called once the schema is up to date and before anything is served, by every process: where an
         extension is handed the platform. Raising stops the process."""
 
     async def authenticate(self, request: Request) -> Principal | None:

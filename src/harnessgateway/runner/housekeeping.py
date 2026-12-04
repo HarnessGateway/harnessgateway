@@ -31,6 +31,7 @@ async def housekeep(platform: Platform, *, elapsed_s: float) -> None:
         await platform.driver.remove(install_folder(org_id, install_id))
     await platform.snapshots.collect()
     await platform.views.expire()
+    await platform.logins.expire()
     await platform.grants.expire(older_than_s=GRANT_MAX_S)
     await platform.extensions.housekeep(platform, elapsed_s)
 

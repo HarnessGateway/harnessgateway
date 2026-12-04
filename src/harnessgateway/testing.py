@@ -13,11 +13,12 @@ from typing import Any
 import httpx
 
 from harnessgateway.api.app import internal_app, public_app
-from harnessgateway.domain import contract
+from harnessgateway.domain import contract, identity
 from harnessgateway.domain.package import PackageFile, write_archive
 from harnessgateway.domain.sandbox import SandboxPlan
 from harnessgateway.driver.base import DriverError, OnLine, SandboxExit
 from harnessgateway.driver.folders import LocalFolders
+from harnessgateway.ids import DEFAULT_ORG
 from harnessgateway.platform import Platform
 from harnessgateway.runner.turn import TurnRunner
 from harnessgateway.serve import prepared
@@ -35,6 +36,9 @@ TEXT: list[dict[str, Any]] = [
               "content": [{"type": "output_text", "text": "hello", "annotations": []}]}},
 ]
 DONE: dict[str, Any] = {"type": "response.completed", "response": {"usage": {"input_tokens": 3, "output_tokens": 2}}}
+
+
+ADMIN = identity.PREFIXES[identity.USER] + "0" * 26         # the admin a platform under test is given, by an id
 
 
 def package(**more: bytes) -> bytes:
@@ -146,6 +150,13 @@ async def platform_on(db: Database, settings: Settings) -> Platform:
     if settings.proxy_key is not None:
         runs = {"driver": platform.driver.name, "isolation": await platform.driver.isolation()}
         await platform.once.say(RUNTIME, runs)
+    return platform
+
+
+async def with_admin(platform: Platform, org_id: str = DEFAULT_ORG) -> Platform:
+    """Give a platform under test its first user: an admin with no password, under the id `ADMIN`."""
+    await platform.db.run(org_id, "INSERT INTO identities (id, org_id, kind, name, role, created_by) VALUES "
+                                  "(%s, %s, %s, 'admin', %s, 'host')", [ADMIN, org_id, identity.USER, identity.ADMIN])
     return platform
 
 

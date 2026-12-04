@@ -14,6 +14,7 @@ from starlette.routing import Route
 
 from harnessgateway.domain import permission
 from harnessgateway.domain.events import storable
+from harnessgateway.domain.identity import LOGIN
 from harnessgateway.domain.permission import ANYONE, On, allows, everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.errors import Forbidden, Invalid, NotFound, Refused, TooLarge, Unauthorized
@@ -23,7 +24,6 @@ from harnessgateway.platform import Platform
 log = logging.getLogger(__name__)
 
 BODY_MAX = 32 * 1024 * 1024
-SUBJECT = "hg-subject"                         # the header an answer names its caller in
 SESSION_READ, SESSION_WRITE, SESSION_DELETE = "sessions.read", "sessions.write", "sessions.delete"
 DEFINITION_READ = "definitions.read"           # opening what a provider or an environment is, beyond that it is there
 # What a caller makes is theirs: a session with its responses and its files, an uploaded file, a key. Doing any of
@@ -76,13 +76,17 @@ class Api:
     actions: set[str] = field(default_factory=lambda: set(BESIDE))   # every action there is: what a caller is told
 
     async def who(self, request: Request) -> Principal:
-        """Who is calling: an extension's answer first, then whoever an API key belongs to."""
+        """Who is calling: an extension's answer first, then whoever a login or an API key belongs to."""
         who = await self.platform.extensions.authenticate(request)
         if who is None:
-            scheme, _, key = request.headers.get("authorization", "").partition(" ")
-            who = await self.platform.keys.authenticate(key.strip()) if scheme.lower() == "bearer" and key else None
+            scheme, _, sent = request.headers.get("authorization", "").partition(" ")
+            credential = sent.strip() if scheme.lower() == "bearer" else ""
+            if credential.startswith(LOGIN):
+                who = await self.platform.logins.who(credential)
+            elif credential:
+                who = await self.platform.keys.authenticate(credential)
         if who is None:
-            raise Unauthorized("a valid API key is required: Authorization: Bearer hg_...", code="invalid_api_key")
+            raise Unauthorized("sign in, or send a valid API key: Authorization: Bearer hg_...", code="invalid_api_key")
         return who
 
     def route(self, path: str, method: str, action: str, handler: Handler) -> Route:
@@ -100,9 +104,7 @@ class Api:
                 answer = await handler(request, who)
             finally:
                 _calling.reset(held)
-            response = answer if isinstance(answer, Response) else JSONResponse(answer)
-            response.headers[SUBJECT] = who.subject        # so a client knows which owner is itself
-            return response
+            return answer
         return Route(path, answered(handle), methods=[method])
 
     def refuses(self, path: str, method: str, why: str) -> Route:

@@ -12,16 +12,25 @@ import httpx
 import pytest
 
 from harnessgateway.api.app import public_app
-from harnessgateway.domain.principal import OWNER, Principal
+from harnessgateway.domain.principal import Principal
 from harnessgateway.ids import DEFAULT_ORG
 from harnessgateway.platform import Platform
 from harnessgateway.store.db import Database
 from harnessgateway.store.turns import Turn
-from harnessgateway.testing import emptied, extensions_under_test, package, platform_on, run_next, settings_for
+from harnessgateway.testing import (
+    ADMIN,
+    emptied,
+    extensions_under_test,
+    package,
+    platform_on,
+    run_next,
+    settings_for,
+    with_admin,
+)
 
 ORG = DEFAULT_ORG
 SAMPLE = "tests.integration.edition:Edition"
-WHO = Principal(ORG, OWNER)                    # the one person the core has: whoever an edition makes of them, they may
+WHO = Principal(ORG, ADMIN)                    # the admin a set-up installation has: they may do everything
 BY = WHO.subject
 LINE = "default/echo/none/none"
 
@@ -39,15 +48,29 @@ async def db() -> AsyncIterator[Database]:
 
 
 @pytest.fixture
-async def platform(db: Database, tmp_path: Path) -> Platform:
+async def fresh(db: Database, tmp_path: Path) -> Platform:
+    """A new installation: nobody has set it up yet."""
     return await platform_on(db, settings_for(os.environ["HG_TEST_DATABASE_URL"], tmp_path,
                                               HG_EXTENSIONS=",".join(extensions_under_test())))
+
+
+@pytest.fixture
+async def platform(fresh: Platform) -> Platform:
+    """An installation that is set up: it has its admin."""
+    return await with_admin(fresh)
 
 
 def person(platform: Platform, name: str) -> httpx.AsyncClient:
     """A caller the sample edition signs in: `member…` reaches only what is their own, anyone else everyone's."""
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app(platform)), base_url="http://hg", timeout=30,
                              headers={"x-sample-user": f"{ORG}/{name}"})
+
+
+async def identities(platform: Platform, *names: str, role: str = "member") -> None:
+    """An identity for each of these, under their name as its id: a key belongs to an identity there is."""
+    for name in names:
+        await platform.db.run(ORG, "INSERT INTO identities (id, org_id, kind, name, role, created_by) VALUES "
+                                   "(%s, %s, 'user', %s, %s, %s)", [name, ORG, name, role, ADMIN])
 
 
 async def ready(platform: Platform, **environment) -> None:

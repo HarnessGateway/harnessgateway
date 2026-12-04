@@ -1,5 +1,4 @@
-"""What belongs to the organization as a whole: what it used, its API keys, what a caller may do, and what this
-installation is."""
+"""What belongs to the organization as a whole: what it used, and its API keys."""
 
 from datetime import date
 from typing import Any
@@ -7,13 +6,10 @@ from typing import Any
 from starlette.requests import Request
 from starlette.routing import Route
 
-from harnessgateway import __version__
 from harnessgateway.api.http import Api, listing, make_key, may, parse_object, permit, read_body
-from harnessgateway.domain import contract, schema
-from harnessgateway.domain.permission import ANYONE, On, everyones
+from harnessgateway.domain.permission import On, everyones
 from harnessgateway.domain.principal import Principal
 from harnessgateway.errors import Invalid
-from harnessgateway.store.once import RUNTIME
 
 
 def routes(api: Api) -> list[Route]:
@@ -48,24 +44,9 @@ def routes(api: Api) -> list[Route]:
         await keys.revoke(who.org_id, key.id, by=who.subject)
         return {"id": key.id, "object": "key", "revoked": True}
 
-    async def permissions(request: Request, who: Principal) -> Any:
-        """What the caller may do, of every action this installation's routes name: what a client draws itself
-        from."""
-        return {"object": "permissions", "subject": who.subject, "key": who.key,
-                "allows": [action for action in sorted(api.actions) if await may(platform, who, action)]}
-
-    async def about(request: Request, who: Principal) -> Any:
-        """What this installation is. What runs its sandboxes, and what separates them from the host, is what its
-        runner said of itself when it started: this process runs none."""
-        runs = await platform.once.said(RUNTIME) or {"driver": platform.settings.driver, "isolation": "unknown"}
-        return {"object": "platform", "version": __version__, "contract": contract.VERSION, "sdk": schema.SDK,
-                **runs, "extensions": platform.extensions.described()}
-
     return [
         api.route("/v1/usage", "GET", "usage.read", usage),
         api.route("/v1/keys", "POST", "keys.write", key_create),
         api.route("/v1/keys", "GET", "keys.read", key_list),
         api.route("/v1/keys/{id}", "DELETE", "keys.delete", key_revoke),
-        api.route("/v1/permissions", "GET", ANYONE, permissions),
-        api.route("/v1/platform", "GET", "platform.read", about),
     ]

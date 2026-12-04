@@ -1,4 +1,4 @@
-"""The platform's two processes, and its first-time setup.
+"""The platform's two processes, and the one thing done on the host: a lost password is reset.
 
 `harnessgateway api` takes callers' requests. It holds no socket that starts a sandbox, no folder a sandbox is
 given, and no key that opens a turn's secret: it reads and writes the database and the blob store, and seals.
@@ -8,8 +8,10 @@ alone can open, and answers the egress proxy. What one must not hold, the other 
 import asyncio
 import contextlib
 import logging
+import secrets
 import signal
 from collections.abc import AsyncIterator, Iterator
+from typing import TextIO
 
 import uvicorn
 from starlette.applications import Starlette
@@ -20,6 +22,7 @@ from harnessgateway.domain import contract
 from harnessgateway.domain.change import HOST, PLATFORM
 from harnessgateway.domain.sandbox import GIVEN_FOLDER
 from harnessgateway.driver.base import Driver
+from harnessgateway.errors import Invalid
 from harnessgateway.extensions import Extensions
 from harnessgateway.ids import DEFAULT_ORG
 from harnessgateway.platform import Platform
@@ -69,20 +72,17 @@ async def opened(settings: Settings) -> AsyncIterator[Platform]:
         await db.close()
 
 
-async def init(settings: Settings, *, new_key: bool = False) -> str | None:
-    """Set the installation up: give its organization the defaults, then make the first API key. Returns the key
-    when it made one. The defaults come before the key and only with the first one, so a setup that was
-    interrupted is finished by running it again, and one that is finished is never repeated. With `new_key` it
-    makes another key even though keys exist: the way back in when every key is lost. It is run on the host, by
-    someone who could read the database anyway."""
-    async with opened(settings) as platform:
-        existing = await platform.keys.all(DEFAULT_ORG)
-        if existing and not new_key:
-            return None
-        if not existing:
-            await defaults.give(platform, DEFAULT_ORG, by=HOST)
-        name = "made on the host" if existing else "first key"
-        return (await platform.keys.create(DEFAULT_ORG, name, by=HOST))[1]
+async def new_password(platform: Platform, name: str, given: TextIO) -> str:
+    """Give a user a new password, on the host: the way back in when a password is lost. It is the line `given`
+    holds, or one made here when that is empty. Every login of theirs ends. It is run by someone who could read
+    the database anyway."""
+    found = await platform.identities.named(name)
+    if found is None:
+        raise Invalid(f"there is no user named {name!r}", param="name")
+    password = given.readline().rstrip("\n") or secrets.token_urlsafe(18)
+    async with platform.db.tx(found.org_id) as conn:
+        await platform.identities.set_password(conn, found.org_id, found.id, password, by=HOST)
+    return password
 
 
 class _Server(uvicorn.Server):
@@ -130,8 +130,9 @@ async def starting(platform: Platform) -> None:
     await asyncio.to_thread((platform.settings.data / INCOMING).mkdir, parents=True, exist_ok=True)
     certificate, _ = await platform.authority()
     await platform.driver.fill(GIVEN_FOLDER, given(certificate))
-    for org_id in await platform.orgs.all():       # the packages that ship follow the platform: each is this version's
+    for org_id in await platform.orgs.all():       # the packages that ship follow the platform: each is this version's,
         await defaults.packages(platform, org_id, by=PLATFORM)
+        await defaults.given(platform, org_id, by=PLATFORM)        # and a new organization is given what one has
 
 
 async def runner(settings: Settings) -> None:

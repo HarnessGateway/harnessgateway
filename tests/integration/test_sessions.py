@@ -6,13 +6,10 @@ from pathlib import Path
 
 import httpx
 
-from harnessgateway.domain.principal import OWNER
 from harnessgateway.platform import Platform
 from harnessgateway.store.db import Database
 from harnessgateway.testing import platform_on, public, run_next, settings_for
-from tests.integration.conftest import BY, LINE, ORG, SAMPLE, person, ready
-
-SUBJECT = "hg-subject"
+from tests.integration.conftest import ADMIN, BY, LINE, ORG, SAMPLE, person, ready
 
 
 async def turn(platform: Platform, who: httpx.AsyncClient, **request) -> dict:
@@ -22,19 +19,18 @@ async def turn(platform: Platform, who: httpx.AsyncClient, **request) -> dict:
     return (await who.get(f"/v1/responses/{sent.json()['id']}")).json()
 
 
-async def test_with_the_core_alone_every_session_is_the_owners_and_each_answer_names_its_caller(platform: Platform):
+async def test_with_the_core_alone_every_session_is_its_one_users_whichever_key_they_come_with(platform: Platform):
     await ready(platform)
-    (_, first), (_, second) = [await platform.keys.create(ORG, name, by=BY) for name in ("one", "two")]
+    (_, first), (_, second) = [await platform.keys.create(ORG, name, by=BY, subject=BY) for name in ("one", "two")]
     async with public(platform, first) as a, public(platform, second) as b:
         made = await turn(platform, a)
         session = made["metadata"]["hg_session"]
-        assert (await a.get("/v1/platform")).headers[SUBJECT] == (await b.get("/v1/sessions")).headers[SUBJECT] == OWNER
-        assert (await a.get(f"/v1/responses/{made['id']}?stream=true")).headers[SUBJECT] == OWNER    # a stream names them too
-        assert SUBJECT not in (await public(platform, "hg_nobody").get("/v1/platform")).headers      # nobody is named nobody
+        assert (await a.get("/v1/me")).json()["subject"] == (await b.get("/v1/me")).json()["subject"] == ADMIN
+        assert (await public(platform, "hg_nobody").get("/v1/me")).status_code == 401          # nobody is still nobody
         listed = (await b.get("/v1/sessions")).json()["data"]                                        # another key: the same person
-        assert [(each["id"], each["owner"]) for each in listed if each["id"] == session] == [(session, OWNER)]
+        assert [(each["id"], each["owner"]) for each in listed if each["id"] == session] == [(session, ADMIN)]
         again = await turn(platform, b, previous_response_id=made["id"])                             # who continues what is theirs
-        assert again["metadata"]["hg_session"] == session and (await a.get(f"/v1/sessions/{session}")).json()["owner"] == OWNER
+        assert again["metadata"]["hg_session"] == session and (await a.get(f"/v1/sessions/{session}")).json()["owner"] == ADMIN
 
 
 async def test_a_session_is_its_owners_and_anyone_else_reaches_it_only_when_everyones_are_theirs_to_reach(db: Database, tmp_path: Path):

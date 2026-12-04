@@ -39,8 +39,8 @@ async def test_an_edition_replaces_parts_is_asked_and_told_and_adds_its_own_with
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app(platform)), base_url="http://hg",
                                      timeout=30) as http:
             admin, reader = {"X-Sample-User": f"{ORG}/admin"}, {"X-Sample-User": f"{ORG}/reader"}
-            assert (await http.get("/v1/platform")).status_code == 401                   # nobody is still nobody
-            about = (await http.get("/v1/platform", headers=admin)).json()               # its way of signing in
+            assert (await http.get("/v1/me")).status_code == 401                   # nobody is still nobody
+            about = (await http.get("/v1/me", headers=admin)).json()               # its way of signing in
             assert (about["driver"], about["extensions"]) == ("fake", [{"name": "sample", "version": "0.1.0"}])
             assert (await http.put("/v1/harnesses/echo", headers=admin, content=package())).status_code == 200
             assert (await http.put("/v1/providers/p", headers=admin, json={
@@ -95,7 +95,7 @@ async def test_a_second_extension_adds_its_own_beside_the_firsts_and_one_that_fa
         {"owner": "second", "name": "0001_edition.sql"}]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app(platform)), base_url="http://hg", timeout=30) as http:
         admin = {"X-Sample-User": f"{ORG}/admin"}
-        assert [each["name"] for each in (await http.get("/v1/platform", headers=admin)).json()["extensions"]] == ["sample", "second"]
+        assert [each["name"] for each in (await http.get("/v1/me", headers=admin)).json()["extensions"]] == ["sample", "second"]
         assert (await http.put("/v1/harnesses/echo", headers=admin, content=package())).status_code == 200
         assert (await http.get("/v1/audit", headers=admin)).json()["data"][0]["name"] == "harnesses.applied"     # the first's route,
         assert (await http.get("/v1/notes", headers=admin)).json()["data"] == ["harnesses.applied"]              # and the second's

@@ -47,3 +47,13 @@ async def give(platform: Platform, org_id: str, *, by: str) -> None:
     for definition in sorted(shipped.folder("environments").glob("*.json")):
         await platform.resources.apply(org_id, "environments", definition.stem, json.loads(definition.read_text()),
                                        by=by)
+
+
+async def given(platform: Platform, org_id: str, *, by: str) -> bool:
+    """Give an organization what it starts with, if it has not been given it yet. Whether it was given now."""
+    row = await platform.db.one(org_id, "SELECT given_at FROM orgs WHERE id = %s", [org_id])
+    if row is None or row["given_at"] is not None:
+        return False
+    await give(platform, org_id, by=by)
+    await platform.db.run(org_id, "UPDATE orgs SET given_at = now() WHERE id = %s", [org_id])
+    return True

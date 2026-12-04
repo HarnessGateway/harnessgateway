@@ -7,46 +7,44 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from harnessgateway.domain.change import HOST
-from harnessgateway.domain.principal import OWNER
 from harnessgateway.platform import Platform
 from harnessgateway.store.db import Database
 from harnessgateway.testing import platform_on, public, run_next, settings_for
-from tests.integration.conftest import LINE, ORG, SAMPLE, person, ready
+from tests.integration.conftest import ADMIN, LINE, ORG, SAMPLE, identities, person, ready
 
-SUBJECT = "hg-subject"
 SOON = (datetime.now(UTC) + timedelta(days=30)).isoformat()
 
 
-async def test_in_the_core_every_key_is_the_owners_so_what_one_started_is_theirs_with_any_other(platform: Platform):
+async def test_in_the_core_every_key_is_its_one_users_so_what_one_started_is_theirs_with_any_other(platform: Platform):
     await ready(platform)
-    made, first = await platform.keys.create(ORG, "first key", by=HOST)             # as `harnessgateway init` makes one
-    assert (made.subject, made.scopes, made.expires_at) == (OWNER, [], None)
+    made, first = await platform.keys.create(ORG, "first key", by=HOST, subject=ADMIN)             # as someone on the host makes one
+    assert (made.subject, made.scopes, made.expires_at) == (ADMIN, [], None)
     assert (made.created_by, made.hint) == (HOST, first[-4:]) and first not in str(made)      # who made it, and how it ends
     async with public(platform, first) as a:
         second = (await a.post("/v1/keys", json={"name": "my app"})).json()
-        assert second["subject"] == OWNER and second["key"].startswith("hg_") and second["object"] == "key"
+        assert second["subject"] == ADMIN and second["key"].startswith("hg_") and second["object"] == "key"
         assert set(second) == {"id", "object", "name", "subject", "created_by", "hint", "scopes", "created_at", "expires_at", "last_used_at",
                                "revoked_at", "key"}
-        assert (second["created_by"], second["hint"]) == (OWNER, second["key"][-4:])
+        assert (second["created_by"], second["hint"]) == (ADMIN, second["key"][-4:])
         async with public(platform, second["key"]) as b:
-            assert (await a.get("/v1/platform")).headers[SUBJECT] == (await b.get("/v1/platform")).headers[SUBJECT] == OWNER
+            assert (await a.get("/v1/me")).json()["subject"] == (await b.get("/v1/me")).json()["subject"] == ADMIN
             sent = await a.post("/v1/responses", json={"model": LINE, "input": "hi", "background": True})
             assert await run_next(platform) is not None
             session = sent.json()["metadata"]["hg_session"]
             listed = (await b.get("/v1/sessions")).json()["data"]                     # the other key: the same person
-            assert [(each["id"], each["owner"]) for each in listed] == [(session, OWNER)]
+            assert [(each["id"], each["owner"]) for each in listed] == [(session, ADMIN)]
             sent_with = [turn["key"] for turn in (await b.get(f"/v1/sessions/{session}/turns")).json()["data"]]
             assert sent_with == [made.id]                                             # a turn says which key sent it
             assert [key["name"] for key in (await b.get("/v1/keys")).json()["data"]] == ["first key", "my app"]
             assert (await b.delete(f"/v1/keys/{made.id}")).json()["revoked"]          # theirs to revoke, with either
-        assert (await a.get("/v1/platform")).status_code == 401
+        assert (await a.get("/v1/me")).status_code == 401
     told = await platform.db.all(None, "SELECT principal, key_id FROM turns")
-    assert told == [{"principal": OWNER, "key_id": made.id}]
+    assert told == [{"principal": ADMIN, "key_id": made.id}]
 
 
 async def test_a_key_is_refused_from_its_time_and_does_only_what_its_scopes_match(platform: Platform):
     await ready(platform)
-    _, key = await platform.keys.create(ORG, "first key", by=HOST)
+    _, key = await platform.keys.create(ORG, "first key", by=HOST, subject=ADMIN)
     async with public(platform, key) as owner:
         scopes = ["responses.*", "sessions.read", "environments.read", "harnesses.read"]
         narrow = (await owner.post("/v1/keys", json={"name": "only responses", "scopes": scopes, "expires_at": SOON})).json()
@@ -63,8 +61,8 @@ async def test_a_key_is_refused_from_its_time_and_does_only_what_its_scopes_matc
             # To continue a session is to change it: a key that only reads sessions sends first requests, and no more.
             more = await app.post("/v1/responses", json={"model": LINE, "input": "x", "previous_response_id": sent.json()["id"]})
             assert more.status_code == 403 and more.json()["error"]["message"].endswith("which does not allow sessions.write")
-            said = (await app.get("/v1/permissions")).json()                         # asking what it may do is never limited
-            assert (said["subject"], said["key"]) == (OWNER, narrow["id"])
+            said = (await app.get("/v1/me")).json()                         # asking what it may do is never limited
+            assert (said["subject"], said["key"]) == (ADMIN, narrow["id"])
             assert said["allows"] == ["environments.read", "harnesses.read", "me.read", "responses.delete", "responses.read",
                                       "responses.write", "sessions.read"]
         # Running a turn is using what its line names: a key that reads none of them runs nothing, and one that
@@ -81,7 +79,7 @@ async def test_a_key_is_refused_from_its_time_and_does_only_what_its_scopes_matc
         async with public(platform, narrow["key"]) as late:
             ended = await late.get("/v1/sessions")
             assert ended.status_code == 401 and ended.json()["error"]["code"] == "invalid_api_key"
-        everything = (await owner.get("/v1/permissions")).json()["allows"]
+        everything = (await owner.get("/v1/me")).json()["allows"]
         assert {"keys.write", "keys.delete", "keys.read:all", "keys.delete:all", "sessions.read:all", "sessions.write", "sessions.write:all",
                 "sessions.delete:all", "files.read:all", "files.delete:all", "providers.write", "providers.delete", "packages.read",
                 "containers.delete", "usage.read"} <= set(everything)
@@ -97,7 +95,7 @@ async def test_a_key_is_refused_from_its_time_and_does_only_what_its_scopes_matc
 
 
 async def test_a_key_that_is_limited_makes_no_key(platform: Platform):
-    _, key = await platform.keys.create(ORG, "first key", by=HOST)
+    _, key = await platform.keys.create(ORG, "first key", by=HOST, subject=ADMIN)
     async with public(platform, key) as owner:
         scoped = (await owner.post("/v1/keys", json={"name": "keys only", "scopes": ["keys.*"]})).json()
         timed = (await owner.post("/v1/keys", json={"name": "for a month", "expires_at": SOON})).json()
@@ -113,19 +111,20 @@ async def test_a_key_that_is_limited_makes_no_key(platform: Platform):
 async def test_a_key_acts_as_whoever_made_it_and_theirs_are_anothers_only_where_everyones_are(db: Database, tmp_path: Path):
     platform = await platform_on(db, settings_for(os.environ["HG_TEST_DATABASE_URL"], tmp_path, HG_EXTENSIONS=SAMPLE))
     await ready(platform)
+    await identities(platform, "member-a", "member-b", "lead")                         # a key belongs to an identity there is
     async with person(platform, "member-a") as a, person(platform, "member-b") as b, person(platform, "lead") as lead:
         hers = (await a.post("/v1/keys", json={"name": "a's"})).json()
         his = (await b.post("/v1/keys", json={"name": "b's"})).json()
         assert (hers["subject"], his["subject"]) == ("member-a", "member-b")
         async with public(platform, hers["key"]) as as_a:                             # her key is her: what it starts is hers,
-            assert (await as_a.get("/v1/platform")).headers[SUBJECT] == "member-a"
+            assert (await as_a.get("/v1/me")).json()["subject"] == "member-a"
             sent = await as_a.post("/v1/responses", json={"model": LINE, "input": "hi", "background": True})
             assert await run_next(platform) is not None
             session = sent.json()["metadata"]["hg_session"]
             assert (await a.get(f"/v1/sessions/{session}")).json()["owner"] == "member-a"
             assert (await b.get(f"/v1/sessions/{session}")).status_code == 403        # and her limits are its limits
-            assert (await as_a.get("/v1/permissions")).json()["allows"] == (await a.get("/v1/permissions")).json()["allows"]
-            assert "sessions.read:all" not in (await a.get("/v1/permissions")).json()["allows"]
+            assert (await as_a.get("/v1/me")).json()["allows"] == (await a.get("/v1/me")).json()["allows"]
+            assert "sessions.read:all" not in (await a.get("/v1/me")).json()["allows"]
         assert [key["id"] for key in (await a.get("/v1/keys")).json()["data"]] == [hers["id"]]       # each lists their own,
         assert [key["id"] for key in (await b.get("/v1/keys")).json()["data"]] == [his["id"]]
         refused = await b.delete(f"/v1/keys/{hers['id']}")                             # and revokes their own
@@ -138,4 +137,4 @@ async def test_a_key_acts_as_whoever_made_it_and_theirs_are_anothers_only_where_
         ("keys.created", hers["id"], "member-a"), ("keys.created", his["id"], "member-b"), ("keys.revoked", his["id"], "lead")]
     async with platform.db.tx(ORG) as conn:                                           # what an edition does as it removes someone
         assert await platform.keys.revoke_of(conn, ORG, "member-a", by="lead") == 1 and await platform.keys.revoke_of(conn, ORG, "member-a", by="lead") == 0
-    assert (await public(platform, hers["key"]).get("/v1/platform")).status_code == 401
+    assert (await public(platform, hers["key"]).get("/v1/me")).status_code == 401

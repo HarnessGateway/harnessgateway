@@ -1,10 +1,11 @@
-"""The command line: `api` (what callers reach), `runner` (what runs turns), `proxy` (the egress proxy), `init` (the
-first-time setup), and what installs a released image: `compose` (how it is started) and `secrets` (a new
-installation's settings)."""
+"""The command line: `api` (what callers reach), `runner` (what runs turns), `proxy` (the egress proxy), `password`
+(a user's lost password, reset on the host), and what installs a released image: `compose` (how it is started) and
+`secrets` (a new installation's settings)."""
 
 import argparse
 import asyncio
 import base64
+import io
 import logging
 import os
 import secrets
@@ -48,8 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("api", help="serve the public API and the console")
     commands.add_parser("runner", help="run turns, housekeeping, and what the egress proxy asks")
     commands.add_parser("proxy", help="run the egress proxy")
-    init = commands.add_parser("init", help="set the installation up: its defaults, and its first API key, printed")
-    init.add_argument("--new-key", action="store_true", help="make another key even though keys exist")
+    reset = commands.add_parser("password", help="give a user a new password, and print it: the way back in")
+    reset.add_argument("name", help="the name the user signs in with")
     commands.add_parser("compose", help="print the Compose file this version is run with")
     commands.add_parser("secrets", help="print a new installation's .env: run once, and keep what it prints")
     commands.add_parser("schema", help="write the Responses schemas the pinned OpenAI SDK gives, into the contract")
@@ -75,18 +76,20 @@ def main(argv: list[str] | None = None) -> int:
             asyncio.run(run_proxy(ProxySettings.from_env(os.environ)))
             return 0
         from harnessgateway.driver.base import DriverError
-        from harnessgateway.serve import Broken, api, runner
-        from harnessgateway.serve import init as make_key
+        from harnessgateway.errors import Refused
+        from harnessgateway.serve import Broken, api, new_password, opened, runner
         from harnessgateway.store.db import NewerDatabase
         settings = Settings.from_env(os.environ)
         try:
-            if args.command == "init":
-                key = asyncio.run(make_key(settings, new_key=args.new_key))
-                print(f"API key (shown once): {key}" if key
-                      else "Already set up: the API key was printed the first time.")
+            if args.command == "password":
+                async def reset_one() -> str:
+                    async with opened(settings) as platform:
+                        typed = io.StringIO() if sys.stdin.isatty() else sys.stdin
+                        return await new_password(platform, args.name, typed)
+                print(f"Password for {args.name} (shown once): {asyncio.run(reset_one())}")
                 return 0
             asyncio.run(api(settings) if args.command == "api" else runner(settings))
-        except (Broken, NewerDatabase, DriverError) as broken:
+        except (Broken, NewerDatabase, DriverError, Refused) as broken:
             print(f"harnessgateway: {broken}", file=sys.stderr)
             return 1
         return 0

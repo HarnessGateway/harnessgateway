@@ -26,7 +26,7 @@ def naming(file_id: str) -> dict:
 
 async def test_with_the_core_alone_every_file_is_the_owners_whichever_key_uploaded_it(platform: Platform):
     await ready(platform)
-    (_, first), (_, second) = [await platform.keys.create(ORG, name, by=BY) for name in ("one", "two")]
+    (_, first), (_, second) = [await platform.keys.create(ORG, name, by=BY, subject=BY) for name in ("one", "two")]
     async with public(platform, first) as a, public(platform, second) as b:
         file_id = await upload(a, "notes.txt", b"from one key")
         assert [file["id"] for file in (await b.get("/v1/files")).json()["data"]] == [file_id]      # another key: the same person

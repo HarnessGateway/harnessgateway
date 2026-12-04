@@ -14,9 +14,10 @@ from harnessgateway.extensions import Extensions
 from harnessgateway.proxy.authority import new_authority
 from harnessgateway.settings import NO_SEALING_KEY, Settings, SettingsError
 from harnessgateway.store.blobs import BlobStore, DirectoryBlobs
-from harnessgateway.store.db import Database
+from harnessgateway.store.db import Connection, Database
 from harnessgateway.store.files import Files
 from harnessgateway.store.grants import Grants
+from harnessgateway.store.identities import Identities, Logins
 from harnessgateway.store.keys import Keys
 from harnessgateway.store.once import AUTHORITY, Once
 from harnessgateway.store.orgs import Orgs
@@ -51,6 +52,8 @@ class Platform:
     turn_sealer: TurnSealer                    # a turn's secrets: any process seals one, and the runner alone opens it
     blobs: BlobStore
     orgs: Orgs
+    identities: Identities
+    logins: Logins
     keys: Keys
     resources: Resources
     turns: Turns
@@ -93,7 +96,8 @@ class Platform:
             runs = turn_sealer.opens
             driver = drivers[settings.driver](settings) if runs else cast(Driver, NoDriver(settings.driver))
         tell = extensions.on_change
-        return cls(settings, extensions, db, driver, sealer, turn_sealer, blobs, Orgs(db), Keys(db, tell),
+        return cls(settings, extensions, db, driver, sealer, turn_sealer, blobs, Orgs(db), Identities(db, tell),
+                   Logins(db), Keys(db, tell),
                    Resources(db, blobs, turn_sealer, tell), Turns(db, turn_sealer, tell), Sessions(db, tell),
                    Snapshots(db, blobs), Files(db, blobs, tell), Usage(db), Grants(db, turn_sealer), Once(db),
                    Rounds(db), Views(db))
@@ -107,6 +111,11 @@ class Platform:
     async def announce(self, name: str, org_id: str, **about: Any) -> None:
         """Tell the extensions what happened by itself. It cannot be refused, and fails nothing."""
         await self.extensions.on_event(name, {"org_id": org_id, "at": datetime.now(UTC).isoformat(), **about})
+
+    async def remove_identity(self, conn: Connection, org_id: str, identity_id: str, *, by: str) -> None:
+        """Remove an identity, end its logins, and revoke its keys, in the caller's transaction: all, or none."""
+        await self.identities.remove(conn, org_id, identity_id, by=by)
+        await self.keys.revoke_of(conn, org_id, identity_id, by=by)
 
     async def remove_session(self, org_id: str, session_id: str, *, by: str | None) -> None:
         """Delete a session: its turns and its snapshots, here; its folders, by the runner, which is told with the

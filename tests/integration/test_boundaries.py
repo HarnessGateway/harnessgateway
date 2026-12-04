@@ -164,7 +164,7 @@ async def test_every_check_names_what_is_done_and_what_it_is_done_to_and_a_list_
             assert (await reader.get("/v1/providers/red-model")).json().keys() == {"name", "apis", "created_at", "updated_at"}
             assert (await reader.get("/v1/providers/red-model")).json()["apis"] == ["anthropic"]            # the APIs it speaks, not where
             assert all("image" not in each for each in (await reader.get("/v1/environments")).json()["data"])
-            allowed = (await reader.get("/v1/permissions")).json()["allows"]
+            allowed = (await reader.get("/v1/me")).json()["allows"]
             assert "environments.read" in allowed and "definitions.read" not in allowed and "packages.read" not in allowed
     finally:
         running.cancel()
@@ -175,7 +175,7 @@ async def test_a_key_opens_only_the_view_of_a_session_its_scopes_name(platform: 
     await ready(platform)
     turn = await run(platform)
     session = turn.session_id
-    limited = {scope: (await platform.keys.create(ORG, scope, by=BY, scopes=[scope]))[1]
+    limited = {scope: (await platform.keys.create(ORG, scope, by=BY, scopes=[scope], subject=BY))[1]
                for scope in ("sessions.read", "responses.read", "containers.read")}
     asks = {"session": ("GET", f"/v1/sessions/{session}"), "turns": ("GET", f"/v1/sessions/{session}/turns"),
             "response": ("GET", f"/v1/responses/{turn.id}"), "files": ("GET", f"/v1/containers/cntr_{session[5:]}/files"),
@@ -194,7 +194,7 @@ async def test_what_is_used_is_counted_against_who_used_it_and_with_which_key(pl
     await ready(platform)
     from harnessgateway.driver.base import Measured, SandboxExit
     platform.driver.exit = SandboxExit(True, 0, measured=Measured(2.0, 4e9))
-    key, text = await platform.keys.create(ORG, "an application", by=BY)
+    key, text = await platform.keys.create(ORG, "an application", by=BY, subject=BY)
     async with public(platform, text) as http:
         running = asyncio.create_task(Runner(platform, heartbeat_s=0.2).run())
         try:
@@ -203,7 +203,7 @@ async def test_what_is_used_is_counted_against_who_used_it_and_with_which_key(pl
             running.cancel()
             await asyncio.gather(running, return_exceptions=True)
     rows = await platform.db.all(None, "SELECT subject, key_id, cpu_seconds FROM usage WHERE cpu_seconds > 0")
-    assert rows == [{"subject": "owner", "key_id": key.id, "cpu_seconds": 2.0}]
+    assert rows == [{"subject": BY, "key_id": key.id, "cpu_seconds": 2.0}]
     assert (await platform.usage.total(ORG))["cpu_seconds"] == 2.0                         # an organization's use is the sum
 
 
@@ -211,7 +211,7 @@ async def test_an_upload_is_refused_as_it_arrives_once_it_is_past_the_largest_fi
     monkeypatch.setattr(files_api, "FILE_MAX", 4096)
     monkeypatch.setattr(files_api, "_FORM", 1024)
     monkeypatch.setattr(files_store, "FILE_MAX", 4096)
-    _, key = await platform.keys.create(ORG, "tests", by=BY)
+    _, key = await platform.keys.create(ORG, "tests", by=BY, subject=BY)
     taken = []
 
     async def arriving():
