@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import datetime
 import socket
 import ssl
 
@@ -9,6 +10,7 @@ import pytest
 
 from harnessgateway.domain.egress import BoundSecret
 from harnessgateway.domain.sealing import KeySealer, TurnSealer, key_from
+from harnessgateway.proxy import authority
 from harnessgateway.proxy.authority import Authority, new_authority, trust_bundle
 from harnessgateway.proxy.http import Head, put_secrets, read_head, refusal
 from harnessgateway.settings import ProxySettings, Settings, SettingsError
@@ -31,6 +33,22 @@ async def test_a_request_head_is_read_and_a_secret_goes_into_its_headers_and_que
         broken.feed_eof()
         assert await read_head(broken) is None
     assert refusal("403 Forbidden", "no").startswith(b"HTTP/1.1 403 Forbidden\r\n") and refusal("403 Forbidden", "no").endswith(b"\r\n\r\nno\n")
+
+
+def test_a_hosts_certificate_is_made_again_before_it_ends_however_long_the_machine_slept(monkeypatch):
+    """The certificate the proxy shows for a host lasts a day by the wall clock. While a machine sleeps the wall clock
+    goes on and the monotonic clock does not: a certificate kept by the monotonic clock is shown past its end, and
+    every client that verifies refuses it. So it is kept by the clock its own life is counted by."""
+    made, began = Authority(*new_authority()), authority.now()
+    first = made.context_for("api.example.com")
+    assert made.context_for("api.example.com") is first                          # kept while it is good,
+    monkeypatch.setattr(authority, "now", lambda: began + datetime.timedelta(hours=22))
+    assert made.context_for("api.example.com") is first                          # for most of its day
+    # The machine slept: almost no monotonic time has passed, and by the wall clock the certificate is in its last hour.
+    monkeypatch.setattr(authority, "now", lambda: began + datetime.timedelta(hours=23, minutes=1))
+    again = made.context_for("api.example.com")
+    assert again is not first and made.context_for("api.example.com") is again   # made again, and that one kept
+    assert datetime.timedelta(minutes=30) <= authority.RENEWED_BEFORE and authority.HOST_LASTS > authority.RENEWED_BEFORE
 
 
 def test_a_strict_client_trusts_what_the_authority_signs_for_a_host(tmp_path):
@@ -59,6 +77,32 @@ def test_a_strict_client_trusts_what_the_authority_signs_for_a_host(tmp_path):
     threading.Thread(target=lambda: _quietly(Authority(certificate, key).context_for("api.example.com"), other_side)).start()
     with pytest.raises(ssl.SSLCertVerificationError):
         client.wrap_socket(wrong_side, server_hostname="other.example.com")
+
+
+def test_a_strict_client_still_trusts_a_host_a_day_after_the_proxy_first_showed_it_though_the_machine_slept(tmp_path, monkeypatch):
+    """What a harness saw when this was wrong: `SSL certificate has expired`, from a proxy that had been up a day on a
+    machine that had slept. Here the proxy first shows a host's certificate a day and an hour ago; a client that
+    verifies as strictly as any, by the real clock, is shown one that is good now."""
+    import threading
+    certificate, key = new_authority()
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text(trust_bundle(certificate))
+    client = ssl.create_default_context(cafile=str(bundle))
+    client.verify_flags |= ssl.VERIFY_X509_STRICT
+    made, real = Authority(certificate, key), authority.now
+    monkeypatch.setattr(authority, "now", lambda: real() - datetime.timedelta(hours=25))
+    old = made.context_for("api.example.com")                           # made a day and an hour ago: it has ended
+    stale_side, refusing_side = socket.socketpair()
+    threading.Thread(target=lambda: _quietly(old, stale_side)).start()
+    with pytest.raises(ssl.SSLCertVerificationError, match="expired"):   # which is what a client says of it,
+        client.wrap_socket(refusing_side, server_hostname="api.example.com")
+    monkeypatch.setattr(authority, "now", real)                          # and the proxy, a day on, never shows it
+    server_side, client_side = socket.socketpair()
+    thread = threading.Thread(target=lambda: made.context_for("api.example.com").wrap_socket(server_side, server_side=True).sendall(b"ok"))
+    thread.start()
+    with client.wrap_socket(client_side, server_hostname="api.example.com") as tls:
+        assert tls.recv(2) == b"ok"
+    thread.join()
 
 
 def _quietly(context: ssl.SSLContext, sock: socket.socket) -> None:

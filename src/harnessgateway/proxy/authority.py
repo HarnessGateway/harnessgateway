@@ -10,7 +10,6 @@ import datetime
 import ipaddress
 import ssl
 import tempfile
-import time
 from pathlib import Path
 
 import certifi
@@ -20,9 +19,16 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 _AUTHORITY_DAYS = 3650
-_HOST_HOURS = 24
+HOST_LASTS = datetime.timedelta(hours=24)              # how long the certificate shown for a host is good
+RENEWED_BEFORE = datetime.timedelta(hours=1)           # and how long before its end another is made in its place
 _NAME = x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "HarnessGateway"),
                    x509.NameAttribute(NameOID.COMMON_NAME, "HarnessGateway egress authority")])
+
+
+def now() -> datetime.datetime:
+    """The wall clock. A certificate's life is counted by it, so everything decided about a certificate is too: never
+    by the monotonic clock, which stops while a machine sleeps."""
+    return datetime.datetime.now(datetime.UTC)
 
 
 def _pem(key: ec.EllipticCurvePrivateKey) -> str:
@@ -33,11 +39,11 @@ def _pem(key: ec.EllipticCurvePrivateKey) -> str:
 def _certificate(subject: x509.Name, public: ec.EllipticCurvePublicKey, lasts: datetime.timedelta,
                  *, authority: bool) -> x509.CertificateBuilder:
     """What both kinds of certificate share: who it is for, how long, and what its key may do."""
-    now = datetime.datetime.now(datetime.UTC)
+    began = now()
     return (x509.CertificateBuilder().subject_name(subject).public_key(public)
             .serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(minutes=5))        # clocks disagree a little
-            .not_valid_after(now + lasts)
+            .not_valid_before(began - datetime.timedelta(minutes=5))        # clocks disagree a little
+            .not_valid_after(began + lasts)
             .add_extension(x509.BasicConstraints(ca=authority, path_length=0 if authority else None), critical=True)
             .add_extension(x509.KeyUsage(
                 digital_signature=True, key_cert_sign=authority, crl_sign=authority, content_commitment=False,
@@ -68,12 +74,13 @@ class Authority:
         assert isinstance(key, ec.EllipticCurvePrivateKey)
         self._key = key
         self._host_key = ec.generate_private_key(ec.SECP256R1())       # one key serves every host's certificate
-        self._contexts: dict[str, tuple[float, ssl.SSLContext]] = {}   # by host: until when it is good, and it
+        # By host: until when what was made for it is shown, by the wall clock, and it.
+        self._contexts: dict[str, tuple[datetime.datetime, ssl.SSLContext]] = {}
 
     def context_for(self, host: str) -> ssl.SSLContext:
         """A server-side TLS context that proves to be `host`, to whoever trusts this authority."""
         kept = self._contexts.get(host)
-        if kept and kept[0] > time.monotonic():
+        if kept and kept[0] > now():
             return kept[1]
         try:
             name: x509.GeneralName = x509.IPAddress(ipaddress.ip_address(host))
@@ -81,7 +88,7 @@ class Authority:
             name = x509.DNSName(host)
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host[:64])])
         certificate = (
-            _certificate(subject, self._host_key.public_key(), datetime.timedelta(hours=_HOST_HOURS), authority=False)
+            _certificate(subject, self._host_key.public_key(), HOST_LASTS, authority=False)
             .issuer_name(self._certificate.subject)
             .add_extension(x509.SubjectAlternativeName([name]), critical=False)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
@@ -95,5 +102,5 @@ class Authority:
             key.write_text(_pem(self._host_key))
             context.load_cert_chain(str(chain), str(key))
         context.set_alpn_protocols(["http/1.1"])                # what the proxy reads is HTTP/1.1
-        self._contexts[host] = (time.monotonic() + (_HOST_HOURS - 1) * 3600, context)
+        self._contexts[host] = (certificate.not_valid_after_utc - RENEWED_BEFORE, context)
         return context
