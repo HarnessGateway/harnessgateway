@@ -10,6 +10,7 @@ import datetime
 import ipaddress
 import ssl
 import tempfile
+from collections import OrderedDict
 from pathlib import Path
 
 import certifi
@@ -20,7 +21,10 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 _AUTHORITY_DAYS = 3650
 HOST_LASTS = datetime.timedelta(hours=24)              # how long the certificate shown for a host is good
-RENEWED_BEFORE = datetime.timedelta(hours=1)           # and how long before its end another is made in its place
+# How long before its end another is made in its place: at half its life, so the other half is left for a clock that
+# jumps, or a machine that stops.
+RENEWED_BEFORE = HOST_LASTS / 2
+HOSTS_KEPT = 4096                                      # the most hosts kept: past it, the longest unasked for goes
 _NAME = x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "HarnessGateway"),
                    x509.NameAttribute(NameOID.COMMON_NAME, "HarnessGateway egress authority")])
 
@@ -74,13 +78,20 @@ class Authority:
         assert isinstance(key, ec.EllipticCurvePrivateKey)
         self._key = key
         self._host_key = ec.generate_private_key(ec.SECP256R1())       # one key serves every host's certificate
-        # By host: until when what was made for it is shown, by the wall clock, and it.
-        self._contexts: dict[str, tuple[datetime.datetime, ssl.SSLContext]] = {}
+        # By host, the one asked for longest ago first: until when what was made for it is shown (by the wall clock),
+        # and it.
+        self._contexts: OrderedDict[str, tuple[datetime.datetime, ssl.SSLContext]] = OrderedDict()
+
+    @property
+    def kept(self) -> int:
+        """How many hosts what was made is kept for now."""
+        return len(self._contexts)
 
     def context_for(self, host: str) -> ssl.SSLContext:
         """A server-side TLS context that proves to be `host`, to whoever trusts this authority."""
         kept = self._contexts.get(host)
         if kept and kept[0] > now():
+            self._contexts.move_to_end(host)                    # asked for now: the last to be forgotten
             return kept[1]
         try:
             name: x509.GeneralName = x509.IPAddress(ipaddress.ip_address(host))
@@ -103,4 +114,7 @@ class Authority:
             context.load_cert_chain(str(chain), str(key))
         context.set_alpn_protocols(["http/1.1"])                # what the proxy reads is HTTP/1.1
         self._contexts[host] = (certificate.not_valid_after_utc - RENEWED_BEFORE, context)
+        self._contexts.move_to_end(host)
+        while len(self._contexts) > HOSTS_KEPT:
+            self._contexts.popitem(last=False)
         return context
