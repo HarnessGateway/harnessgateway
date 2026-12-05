@@ -42,13 +42,28 @@ def test_a_hosts_certificate_is_made_again_before_it_ends_however_long_the_machi
     made, began = Authority(*new_authority()), authority.now()
     first = made.context_for("api.example.com")
     assert made.context_for("api.example.com") is first                          # kept while it is good,
-    monkeypatch.setattr(authority, "now", lambda: began + datetime.timedelta(hours=22))
-    assert made.context_for("api.example.com") is first                          # for most of its day
-    # The machine slept: almost no monotonic time has passed, and by the wall clock the certificate is in its last hour.
-    monkeypatch.setattr(authority, "now", lambda: began + datetime.timedelta(hours=23, minutes=1))
+    monkeypatch.setattr(authority, "now", lambda: began + datetime.timedelta(hours=11, minutes=50))
+    assert made.context_for("api.example.com") is first                          # for the first half of its life
+    # The machine slept: almost no monotonic time has passed, and by the wall clock the certificate is past half its life.
+    monkeypatch.setattr(authority, "now", lambda: began + datetime.timedelta(hours=12, minutes=1))
     again = made.context_for("api.example.com")
     assert again is not first and made.context_for("api.example.com") is again   # made again, and that one kept
-    assert datetime.timedelta(minutes=30) <= authority.RENEWED_BEFORE and authority.HOST_LASTS > authority.RENEWED_BEFORE
+    # Another is made at half a certificate's life: the other half is left for a clock that jumps, or a machine that stops.
+    assert authority.RENEWED_BEFORE == authority.HOST_LASTS / 2 and datetime.timedelta(hours=1) <= authority.RENEWED_BEFORE
+
+
+def test_the_proxy_never_keeps_more_hosts_certificates_than_it_says_and_forgets_the_one_asked_for_longest_ago(monkeypatch):
+    """A sandbox on an open network may name any number of hosts. What is kept for each is bounded: past the most
+    that are kept, the host asked for longest ago is forgotten, and is made a certificate again if it is asked for."""
+    monkeypatch.setattr(authority, "HOSTS_KEPT", 3)
+    made = Authority(*new_authority())
+    first, second, third = (made.context_for(f"{name}.example.com") for name in ("a", "b", "c"))
+    assert made.context_for("a.example.com") is first                            # asked for again: the latest asked for
+    made.context_for("d.example.com")                                            # a fourth: one more than are kept
+    assert made.kept == 3
+    assert made.context_for("a.example.com") is first and made.context_for("c.example.com") is third
+    assert made.context_for("b.example.com") is not second                       # the one asked for longest ago went
+    assert made.kept == 3
 
 
 def test_a_strict_client_trusts_what_the_authority_signs_for_a_host(tmp_path):
